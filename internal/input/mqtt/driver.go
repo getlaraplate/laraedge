@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	edgeinput "github.com/getlaraplate/laraedge/internal/input"
 	"github.com/getlaraplate/laraedge/internal/input/driverkit"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn"
 )
 
 // Options are what the MQTT inputs take from the agent: the data directory
@@ -37,7 +39,7 @@ type SecretResolver interface {
 
 // clientIDPrefix starts the default client id,
 // laraplate-edge-<agent_id>-<input_id> (spec section 3).
-const clientIDPrefix = "laraplate-edge-"
+const clientIDPrefix = mqttconn.ClientIDPrefix
 
 var (
 	errNoResolver = errors.New("mqtt: no secret resolver for the password")
@@ -186,18 +188,38 @@ func clientID(conn Connection, agentID, id string) string {
 	return clientIDPrefix + agentID + "-" + id
 }
 
-// CheckClientIDs refuses two mqtt inputs of doc that would connect to the
-// same broker (scheme, host and port, the default port filled in, the host
-// in any letter case) with the same effective client id: the broker would
-// drop one connection whenever the other connects. agentID forms the default
-// ids. An input whose connection does not parse is left to its factory. The
-// messages name the input ids and their positions, never a client id or a
-// broker.
+// CheckClientIDs refuses two mqtt inputs or laraplate-mqtt outputs of doc
+// that would connect to the same broker (scheme, host and port, the default
+// port filled in, the host in any letter case) with the same effective client
+// id: the broker would drop one connection whenever the other connects.
+// agentID forms the default ids. An input whose connection, or an output whose
+// config, does not parse is left to its own validation. The messages name the
+// ids and their positions, never a client id or a broker.
 func CheckClientIDs(doc config.Document, agentID string) []string {
 	type identity struct{ scheme, host, clientID string }
+	type component struct {
+		kind, id string
+		index    int
+	}
 
-	first := map[identity]int{}
+	first := map[identity]component{}
 	var msgs []string
+	see := func(broker *url.URL, clientID, settings string, c component) {
+		key := identity{broker.Scheme, strings.ToLower(broker.Host), clientID}
+		other, dup := first[key]
+		if !dup {
+			first[key] = c
+
+			return
+		}
+		// Two inputs keep the wording they had before outputs were checked.
+		every := "every mqtt input and output"
+		if c.kind == "input" {
+			every = "every mqtt input"
+		}
+		msgs = append(msgs, fmt.Sprintf("%ss.%d.%s.client_id: %s %q has the same broker and client id as %s %q (%ss.%d); %s needs its own client id on a broker", c.kind, c.index, settings, c.kind, c.id, other.kind, other.id, other.kind, other.index, every))
+	}
+
 	for i, cfg := range doc.Inputs {
 		if cfg.Driver != config.DriverMQTT {
 			continue
@@ -206,14 +228,17 @@ func CheckClientIDs(doc config.Document, agentID string) []string {
 		if err != nil {
 			continue
 		}
-
-		key := identity{conn.Broker.Scheme, strings.ToLower(conn.Broker.Host), clientID(conn, agentID, cfg.ID)}
-		if j, dup := first[key]; dup {
-			msgs = append(msgs, fmt.Sprintf("inputs.%d.connection.client_id: input %q has the same broker and client id as input %q (inputs.%d); every mqtt input needs its own client id on a broker", i, cfg.ID, doc.Inputs[j].ID, j))
-
+		see(conn.Broker, clientID(conn, agentID, cfg.ID), "connection", component{"input", cfg.ID, i})
+	}
+	for i, cfg := range doc.Outputs {
+		if cfg.Type != config.OutputLaraplateMQTT {
 			continue
 		}
-		first[key] = i
+		out, err := mqttconn.ParseOutput(cfg.Config, "")
+		if err != nil {
+			continue
+		}
+		see(out.Broker, out.EffectiveClientID(agentID, cfg.ID), "config", component{"output", cfg.ID, i})
 	}
 
 	return msgs

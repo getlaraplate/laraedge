@@ -596,7 +596,7 @@ func TestCheckBuild(t *testing.T) {
 		{"file", edit(t, base, "driver: simulated", "driver: file"), nil},
 		{"serial", edit(t, base, "driver: simulated", "driver: serial"), nil},
 		{"plugin driver", edit(t, base, "driver: simulated", "driver: 'plugin:fanuc'"), nil},
-		{"mqtt output", edit(t, base, "type: laraplate-http", "type: laraplate-mqtt"), []string{"outputs.0.type: not available in this build"}},
+		{"mqtt output", edit(t, base, "type: laraplate-http\n    url: https://erp.example.com\n    token: secret://env/TOKEN", "type: laraplate-mqtt\n    config: {broker: 'mqtts://b', topic: t}"), []string{"outputs.0.type: not available in this build"}},
 		{"plugin output", edit(t, base, "type: laraplate-http\n    url: https://erp.example.com\n    token: secret://env/TOKEN", "type: 'plugin:kafka'"), nil},
 		{"keystore token", edit(t, base, "secret://env/TOKEN", "secret://keystore/main"), []string{"outputs.0.token: not available in this build"}},
 		{"keystore in a connection list", edit(t, base, "scenario: s.json", "scenario: s.json\n      peers: [{a: {secret: 'secret://keystore/x'}}]"), []string{"inputs.0.connection.peers.0.a.secret: not available in this build"}},
@@ -616,6 +616,64 @@ func TestCheckBuild(t *testing.T) {
 				t.Errorf("CheckBuild = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// mqttOutput is base with a laraplate-mqtt output holding the given keys.
+func mqttOutput(t *testing.T, keys string) string {
+	t.Helper()
+
+	return edit(t, base, "type: laraplate-http\n    url: https://erp.example.com\n    token: secret://env/TOKEN", "type: laraplate-mqtt"+keys)
+}
+
+func TestParseMQTTOutput(t *testing.T) {
+	const valid = "\n    config: {broker: 'mqtts://b', topic: t}"
+
+	doc := mustParse(t, []byte(mqttOutput(t, valid)))
+	if got := string(doc.Outputs[0].Config); doc.Outputs[0].Type != config.OutputLaraplateMQTT || got != `{"broker":"mqtts://b","topic":"t"}` {
+		t.Errorf("output = %s %s", doc.Outputs[0].Type, got)
+	}
+
+	tests := []struct {
+		name string
+		keys string
+		want []string
+	}{
+		{"no config", "", []string{"outputs.0.config: is required"}},
+		{"url", valid + "\n    url: https://erp.example.com", []string{"outputs.0.url: is not allowed"}},
+		{"token", valid + "\n    token: secret://env/TOKEN", []string{"outputs.0.token: is not allowed"}},
+		{"bad topic", "\n    config: {broker: 'mqtts://b', topic: 'a/#'}", []string{"outputs.0.config.topic: must not contain + or #"}},
+		{"unknown field", "\n    config: {broker: 'mqtts://b', topic: t, qos: 0}", []string{"outputs.0.config.qos: unknown field"}},
+		{"plain password", "\n    config: {broker: 'mqtts://b', topic: t, auth: {user: u, password: hunter2}}", []string{"outputs.0.config.auth.password: "}},
+		{"keystore password and a bad topic", "\n    config: {broker: 'mqtts://b', topic: 'a/#', auth: {user: u, password: 'secret://keystore/k'}}", []string{"outputs.0.config.topic: must not contain + or #"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, msgs, err := config.Parse([]byte(mqttOutput(t, tt.keys)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(msgs, tt.want, strings.HasPrefix) {
+				t.Errorf("messages = %q, want %q", msgs, tt.want)
+			}
+			for _, m := range msgs {
+				if strings.Contains(m, "hunter2") {
+					t.Errorf("message echoes a value: %q", m)
+				}
+			}
+		})
+	}
+}
+
+// TestParseMQTTOutputSecretReportedOnce: a secret the schema accepts and the
+// secret rules refuse gives one message, not one of each rule.
+func TestParseMQTTOutputSecretReportedOnce(t *testing.T) {
+	_, msgs, err := config.Parse([]byte(mqttOutput(t, "\n    config: {broker: 'mqtts://b', topic: t, auth: {user: u, password: 'secret://env/1BAD'}}")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || !strings.HasPrefix(msgs[0], "outputs.0.config.auth.password: ") {
+		t.Errorf("messages = %q", msgs)
 	}
 }
 

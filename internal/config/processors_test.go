@@ -109,7 +109,7 @@ func TestCheckBuildProcessorsAndPluginOutputs(t *testing.T) {
 	}{
 		{"processor", procBase, nil},
 		{"plugin output", pluginOut, nil},
-		{"mqtt still refused", edit(t, base, "type: laraplate-http", "type: laraplate-mqtt"), []string{"outputs.0.type: not available in this build"}},
+		{"mqtt still refused", edit(t, base, "type: laraplate-http\n    url: https://erp.example.com\n    token: secret://env/TOKEN", "type: laraplate-mqtt\n    config: {broker: 'mqtts://b', topic: t}"), []string{"outputs.0.type: not available in this build"}},
 		{"keystore in output config", edit(t, pluginOut, "config: {topic: t}", "config: {token: 'secret://keystore/k'}"), []string{"outputs.0.config.token: not available in this build"}},
 		{"keystore in processor config", edit(t, procBase, "config: {mode: fast}", "config: {a_secret: 'secret://keystore/k'}"), []string{"processors.0.config.a_secret: not available in this build"}},
 	}

@@ -345,7 +345,7 @@
         "url": { "description": "Where the output sends; its form depends on the output type.", "type": "string", "minLength": 1 },
         "token": { "$ref": "#/$defs/secretRef" },
         "config": {
-          "description": "Plugin-defined settings, for plugin:<id> output types only. Any key equal to or ending with password, token, secret or api_key must hold a secret reference.",
+          "description": "The settings of a laraplate-mqtt output (broker, topic, client_id, auth, tls), required there, or the plugin-defined settings of a plugin:<id> output; no other type takes them. Any key equal to or ending with password, token, secret or api_key must hold a secret reference.",
           "$ref": "#/$defs/connection"
         },
         "route": {
@@ -412,7 +412,11 @@
           }
         },
         {
-          "if": { "properties": { "type": { "pattern": "^plugin:" } }, "required": ["type"] },
+          "if": { "properties": { "type": { "const": "laraplate-mqtt" } }, "required": ["type"] },
+          "then": { "required": ["config"] }
+        },
+        {
+          "if": { "properties": { "type": { "pattern": "^(plugin:|laraplate-mqtt$)" } }, "required": ["type"] },
           "then": { "properties": { "url": false, "token": false } },
           "else": { "properties": { "config": false } }
         }
