@@ -35,7 +35,7 @@ func TestMQTTOutput(t *testing.T) {
 	broker := mqtttest.Start(t, mqtttest.Options{TLS: true, Users: map[string]string{outputUser: brokerPassword}})
 	dir := t.TempDir()
 	boot := writeMQTTOutputSetup(t, dir, broker)
-	bridge := &relay{broker: broker, url: b.url() + ingestPath}
+	bridge := newRelay(t, broker, b.url()+ingestPath)
 
 	a := startAgent(t, boot)
 	b.waitFor(t, a, "5 batches relayed", func() bool {
@@ -47,13 +47,15 @@ func TestMQTTOutput(t *testing.T) {
 
 	broker.Stop()
 	b.waitFor(t, a, "the output in backoff", func() bool { return outputState(t, addr, "laraplate") == "backoff" })
-	// No connection is left, so nothing more is received until Restart.
-	received := len(broker.Published(outputClientID))
+	// No connection is left, so nothing more is received until Restart. The
+	// count is of distinct batches: a resend does not add to it.
+	bridge.forward(t)
+	before := b.acceptedCount()
 	broker.Restart()
-	b.waitFor(t, a, "5 batches published after the restart", func() bool {
+	b.waitFor(t, a, "5 new batches relayed after the restart", func() bool {
 		bridge.forward(t)
 
-		return len(broker.Published(outputClientID)) >= received+5
+		return b.acceptedCount() >= before+5
 	})
 
 	a.stop(t)
@@ -99,8 +101,20 @@ func writeMQTTOutputSetup(t *testing.T, dir string, broker *mqtttest.Broker) str
 type relay struct {
 	broker *mqtttest.Broker
 	url    string
+	client *http.Client
 	// next is the index of the first message not posted yet.
 	next int
+}
+
+// newRelay returns a relay from broker to url; the end of the test closes its
+// idle connections.
+func newRelay(t *testing.T, broker *mqtttest.Broker, url string) *relay {
+	t.Helper()
+
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 10 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+
+	return &relay{broker: broker, url: url, client: client}
 }
 
 // forward posts the messages received since the last call. A message resent
@@ -108,8 +122,6 @@ type relay struct {
 func (r *relay) forward(t *testing.T) {
 	t.Helper()
 
-	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 10 * time.Second}
-	defer client.CloseIdleConnections()
 	messages := r.broker.Published(outputClientID)
 	for _, m := range messages[r.next:] {
 		if m.Topic != outputTopic || m.QoS != 1 || m.Retain {
@@ -121,7 +133,7 @@ func (r *relay) forward(t *testing.T) {
 		}
 		req.Header.Set("Authorization", "Bearer "+agentToken)
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
+		resp, err := r.client.Do(req)
 		if err != nil {
 			t.Fatalf("relay: %v", err)
 		}
