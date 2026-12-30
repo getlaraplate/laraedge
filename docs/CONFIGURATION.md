@@ -1619,7 +1619,7 @@ bytes and the length of the topic in bytes. A `WARN` gives the limit at each con
 
 A device `birth` or `death` that alone is larger than the limit is dropped too, but no loss marker can report it:
 markers count samples only. The agent leaves an `ERROR` in its log, with the kind, the device, the size and the
-limit, and names the device in `last_error`. Laraplate is not told. A `birth` lists every signal of its device and
+limit, and `last_error` reports the drop. Laraplate is not told. A `birth` lists every signal of its device and
 cannot be split, so the broker's limit must be larger than the largest `birth`: count about 70 bytes per signal,
 more when the names are long. A device with 70 signals needs more than 5 KB.
 

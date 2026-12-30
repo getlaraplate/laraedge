@@ -1,6 +1,6 @@
 # MQTT output: design
 
-**Status:** Approved by the user on 2026-12-30.
+**Status:** Approved (2026-12-30). Delivered 2026-12-30 by `../plans/2026-12-30-mqtt-output.md`.
 
 **Date:** 2026-12-30
 
@@ -217,7 +217,7 @@ These go in the user documentation.
   and a one-record batch still refused is dropped. `batch.max_body` should be set below that limit.
 - **A device event too large leaves an error log line only.** The losses of the protocol count samples, so no marker
   can report a dropped `birth` or `death`. The log line names its kind, device, size and the limit, and `last_error`
-  names it too. A birth cannot be split: the broker's limit must exceed the largest one, about 70 bytes per signal, so
+  reports the drop. A birth cannot be split: the broker's limit must exceed the largest one, about 70 bytes per signal, so
   the 4 KiB accepted at least (section 6) are too few for a device of 70 signals.
 - **A limit lowered while a batch is in flight.** If the loss markers of that batch alone exceed the new limit,
   splitting cannot make it fit and its first record is dropped (a sample with a marker). The next batches are sealed

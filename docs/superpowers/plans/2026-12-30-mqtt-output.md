@@ -1,5 +1,5 @@
 ---
-status: open
+status: completed
 created_on: 2026-12-30
 ---
 # MQTT Output Implementation Plan
@@ -13,6 +13,49 @@ created_on: 2026-12-30
 **Tech Stack:** Go 1.27; `github.com/eclipse/paho.golang` v0.24.0, packages `paho` and `packets`; `mochi-mqtt` v2.7.9 in tests (already a dependency).
 
 **Spec:** `../specs/2026-12-30-mqtt-output-design.md` (approved 2026-12-30).
+
+## Delivery status (2026-12-30): shipped
+
+The `laraplate-mqtt` output is delivered on branch `feat/mqtt-output`: the broker settings shared with the `mqtt`
+input in `internal/mqttconn`, the output's configuration, the batcher's body limit, the MQTT 5 sender on
+`paho.golang` v0.24.0, the supervisor, the documentation and the example in `examples/mqtt-output`. Every check of
+Task 8 Step 5 passes. The end-to-end test `TestMQTTOutput` runs the real binary against a TLS broker that stops and
+restarts: no gap, no sample lost or repeated.
+
+**Manual run (2026-12-30).** Mosquitto 2.0.23 in Docker with TLS, one user per side and an ACL; the agent with the
+`simulated` input (sped up, `batch.max_wait: 1s`); `mes:machine-bridge` on a Laraplate with a throwaway SQLite
+database.
+
+| Situation | Result |
+|---|---|
+| Bridge never started | `PUBACK 0x10`, `backoff`, records kept; delivery resumed 7 s after the bridge started |
+| Write rule removed from the ACL, broker reloaded | `PUBACK 0x87`, `suspended_auth`, nothing dropped; resumed after the rule was restored and the agent got `SIGHUP` |
+| `message_size_limit 20000`, 22 s of backlog | `PUBACK 0x95` for packets of 36887 and 20819 bytes; batches split from 374 to 187 records and from 202 to 101 |
+| `max_packet_size 20000`, 22 s of backlog | announced to the agent: bodies limited to 19956 bytes, none refused |
+
+In all 43 messages stored, `source_seq` 0 to 42 without a gap, 1481 samples, piece counters without a jump, no loss
+marker.
+
+- **Divergences and rulings.**
+  - The manual run used the `simulated` example with the new output instead of `examples/mqtt-output` as it is: its
+    broker, user and CA file are placeholders.
+  - `TestLimitBodyWithManyLossMarkers` appends records while markers remain: markers travel only with records, so
+    the four records planned cannot carry 200 markers.
+  - The CONNECT announces Receive Maximum 1: the client never subscribes, and the library otherwise allocates about
+    512 KiB per connection.
+  - A shutdown during a publish closes the socket without a `DISCONNECT`. There is no Will and the session does not
+    outlive the connection, so nothing depends on it.
+  - A device event (`birth`, `death`) too large for the broker is dropped with an error log line and no loss marker:
+    the losses of the protocol count samples only. The change is in the shared batcher, so the HTTP and plugin
+    outputs log it too.
+  - Test fixes outside the feature: a fake backend that answered an implicit `200` to a cancelled request
+    (`TestHTTPRunReturnsOnCancel`), and, through their own pull requests, two Sparkplug tests.
+- **Left as they are.** The library allocates the length a packet declares (up to 256 MiB) before reading it, so a
+  hostile broker the operator configured can exhaust the memory. The password and token resolution of the MQTT and
+  HTTP senders stay two similar functions.
+
+**Documented in:** `docs/CONFIGURATION.md` ("MQTT output"), `docs/USAGE.md` ("Network" and the troubleshooting
+table), `README.md`, `examples/mqtt-output`.
 
 ## Global Constraints
 
@@ -243,12 +286,12 @@ created_on: 2026-12-30
 - Modify: `docs/CONFIGURATION.md`, `docs/USAGE.md`, `README.md`, this plan, `docs/superpowers/plans/INDEX.md`, `docs/superpowers/specs/2026-12-30-mqtt-output-design.md`, `docs/superpowers/specs/2026-11-06-mqtt-driver-design.md` (a note at M2 that the output uses another library)
 - Test: `cmd/laraplate-edge/main_test.go`
 
-- [ ] **Step 1: Example.** A `simulated` input and the output of spec section 5, with comments; a test runs `config validate` on it.
-- [ ] **Step 2: `CONFIGURATION.md`.** The output table (`type`, `url`, `token`, `config`); a section "MQTT output" with the settings, the outcome tables in the operator's words, and every limit of spec section 9, Mosquitto's `max_queued_messages` with its 33 minutes included; the client id rule; the row removed from "What this build refuses".
-- [ ] **Step 3: `USAGE.md` and `README.md`.** The features list; "Network" (the agent needs only the broker's port); the clock metric, absent for this output; troubleshooting rows for: no bridge subscribed, topic not authorized, credentials refused, certificate not verified, the broker may not support MQTT 5, client id taken over.
-- [ ] **Step 4: Manual run,** before the release: Mosquitto 2.0 in Docker with TLS, one user per side and an ACL, the example's agent, and `php artisan mes:machine-bridge` on a local Laraplate with a source whose topic matches. Check: messages stored without a gap; the bridge never started gives `backoff` and nothing lost; an ACL refusal gives `suspended_auth`; a `message_size_limit` of 20000 bytes loses no record. Record commands and results in the delivery status. Use a local development database, never a customer's, and leave its configuration as it was.
-- [ ] **Step 5: Whole suite:** `gofmt -l .`, `go vet ./...`, `go vet -tags e2e ./...`, `go test -race ./...`, `go test -tags e2e -race ./internal/e2e`, `GOARCH=386 CGO_ENABLED=0 go test ./...`, `GOOS=windows go vet ./...`, `GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build ./...`, `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...`.
-- [ ] **Step 6: Close.** `status: completed`, `## Delivery status (date)` with the divergences and `**Documented in:**`; commit `docs: the laraplate-mqtt output`; open the pull request.
+- [x] **Step 1: Example.** A `simulated` input and the output of spec section 5, with comments; a test runs `config validate` on it.
+- [x] **Step 2: `CONFIGURATION.md`.** The output table (`type`, `url`, `token`, `config`); a section "MQTT output" with the settings, the outcome tables in the operator's words, and every limit of spec section 9, Mosquitto's `max_queued_messages` with its 33 minutes included; the client id rule; the row removed from "What this build refuses".
+- [x] **Step 3: `USAGE.md` and `README.md`.** The features list; "Network" (the agent needs only the broker's port); the clock metric, absent for this output; troubleshooting rows for: no bridge subscribed, topic not authorized, credentials refused, certificate not verified, the broker may not support MQTT 5, client id taken over.
+- [x] **Step 4: Manual run,** before the release: Mosquitto 2.0 in Docker with TLS, one user per side and an ACL, the example's agent, and `php artisan mes:machine-bridge` on a local Laraplate with a source whose topic matches. Check: messages stored without a gap; the bridge never started gives `backoff` and nothing lost; an ACL refusal gives `suspended_auth`; a `message_size_limit` of 20000 bytes loses no record. Record commands and results in the delivery status. Use a local development database, never a customer's, and leave its configuration as it was.
+- [x] **Step 5: Whole suite:** `gofmt -l .`, `go vet ./...`, `go vet -tags e2e ./...`, `go test -race ./...`, `go test -tags e2e -race ./internal/e2e`, `GOARCH=386 CGO_ENABLED=0 go test ./...`, `GOOS=windows go vet ./...`, `GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build ./...`, `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...`.
+- [x] **Step 6: Close.** `status: completed`, `## Delivery status (date)` with the divergences and `**Documented in:**`; commit `docs: the laraplate-mqtt output`; open the pull request.
 
 ## After this plan
 
