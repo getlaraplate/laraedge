@@ -52,6 +52,10 @@ type Options struct {
 	// ACL would: their SUBACK return code is 0x80 (MQTT 3.1.1). SetRefused
 	// changes them later.
 	Refuse []string
+	// DenyPublish are the topics the broker denies to publish on, as an ACL
+	// would: an MQTT 5 client gets a PUBACK with reason 0x87, and the message
+	// is not in Published. SetPublishDenied changes them later.
+	DenyPublish []string
 }
 
 // Broker is an in-process MQTT broker.
@@ -74,6 +78,8 @@ type Broker struct {
 
 	// refuse are the topic filters refused at subscribe.
 	refuse map[string]bool
+	// denyPublish are the topics denied at publish.
+	denyPublish map[string]bool
 	// connects are the CONNECT packets received, in order.
 	connects []Connect
 	// hold, when set, holds every SUBSCRIBE until it is released.
@@ -147,6 +153,7 @@ func Start(t testing.TB, opts Options) *Broker {
 		pending:    map[subscription][]string{},
 	}
 	b.SetRefused(opts.Refuse...)
+	b.SetPublishDenied(opts.DenyPublish...)
 	if err := server.AddHook(&authHook{users: opts.Users, broker: b}, nil); err != nil {
 		t.Fatalf("mqtttest: auth hook: %v", err)
 	}
@@ -345,6 +352,18 @@ func (b *Broker) SetRefused(filters ...string) {
 	}
 }
 
+// SetPublishDenied replaces the topics the broker denies to publish on; none
+// allows every topic.
+func (b *Broker) SetPublishDenied(topics ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.denyPublish = make(map[string]bool, len(topics))
+	for _, topic := range topics {
+		b.denyPublish[topic] = true
+	}
+}
+
 // Connect is what the broker recorded of a CONNECT packet.
 type Connect struct {
 	ClientID     string
@@ -380,6 +399,14 @@ func (b *Broker) refused(filter string) bool {
 	defer b.mu.Unlock()
 
 	return b.refuse[filter]
+}
+
+// publishDenied reports whether a publish on topic is denied.
+func (b *Broker) publishDenied(topic string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.denyPublish[topic]
 }
 
 // acknowledged counts a QoS flow the broker completed with clientID.
@@ -490,7 +517,8 @@ func (b *Broker) untrack(conn net.Conn) {
 
 // authHook accepts the configured user and password pairs, or every client
 // when none is configured, and allows every topic but the refused filters,
-// which it denies for reading: a subscription to one of them is refused.
+// which it denies for reading, so a subscription to one of them is refused,
+// and the topics denied for writing.
 type authHook struct {
 	mochi.HookBase
 	users  map[string]string
@@ -514,7 +542,11 @@ func (h *authHook) OnConnectAuthenticate(_ *mochi.Client, pk packets.Packet) boo
 }
 
 func (h *authHook) OnACLCheck(_ *mochi.Client, topic string, write bool) bool {
-	return write || !h.broker.refused(topic)
+	if write {
+		return !h.broker.publishDenied(topic)
+	}
+
+	return !h.broker.refused(topic)
 }
 
 // ackHook tells the broker of every QoS flow completed: a PUBACK or PUBCOMP

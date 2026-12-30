@@ -20,7 +20,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,18 +44,38 @@ type resolverFunc func(ref string) (string, error)
 
 func (f resolverFunc) Resolve(_ context.Context, ref string) (string, error) { return f(ref) }
 
-// mqttFixture is a sender without a loop, driven by the test goroutine, which
-// is also the only one that logs.
+// syncBuffer is a log sink safe for concurrent use: a DISCONNECT of the broker
+// is logged from a goroutine of the client.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// mqttFixture is a sender without a loop, driven by the test goroutine.
 type mqttFixture struct {
 	*mqttSender
 	batcher *Batcher
-	logs    *bytes.Buffer
+	logs    *syncBuffer
 }
 
 func newMQTTFixture(t *testing.T, scheme, addr string) *mqttFixture {
 	t.Helper()
 
-	logs := &bytes.Buffer{}
+	logs := &syncBuffer{}
 	batcher := &Batcher{limits: BatchLimits{MaxSamples: 100, MaxBody: 1 << 20}}
 	f := &mqttFixture{
 		mqttSender: &mqttSender{
@@ -670,13 +692,25 @@ func TestMQTTCancelledConnect(t *testing.T) {
 		t.Errorf("prepare: %+v, %t, want a Retry without a reason", out, ok)
 	}
 	broker.WaitClosed()
-	if f.logs.Len() != 0 {
+	if f.logs.String() != "" {
 		t.Errorf("a cancelled connect logged:\n%s", f.logs)
 	}
 }
 
+// acceptConnect answers the CONNECT read from conn with p and reads nothing
+// more.
+func acceptConnect(conn net.Conn, p *packets.Properties) error {
+	if _, err := packets.ReadPacket(conn); err != nil {
+		return err
+	}
+	_, err := (&packets.Connack{Properties: p}).WriteTo(conn)
+
+	return err
+}
+
 // TestMQTTStalledPeer: a peer that reads nothing blocks a write, which the
 // library does not interrupt. A pipe has no buffer, so the first write blocks.
+// Once connected, no keepalive: a failed ping would end the write too.
 func TestMQTTStalledPeer(t *testing.T) {
 	t.Run("while connecting", func(t *testing.T) {
 		client, server := net.Pipe()
@@ -690,19 +724,34 @@ func TestMQTTStalledPeer(t *testing.T) {
 		}
 	})
 
+	t.Run("while publishing", func(t *testing.T) {
+		client, server := net.Pipe()
+		defer server.Close()
+		answered := make(chan error, 1)
+		go func() { answered <- acceptConnect(server, &packets.Properties{ServerKeepAlive: new(uint16(0))}) }()
+		f := newMQTTFixture(t, mqttconn.SchemePlain, "unused")
+		if out, ok := f.open(t.Context(), client, ""); !ok {
+			t.Fatalf("open: %+v", out)
+		}
+		if err := <-answered; err != nil {
+			t.Fatal(err)
+		}
+
+		f.timeout = shortTimeout
+		out := f.Send(t.Context(), testBatch(10))
+		if out.Kind != Retry || !strings.Contains(out.Reason, "time limit") {
+			t.Errorf("Send: %+v, want a Retry for the time limit", out)
+		}
+		if f.conn != nil {
+			t.Error("the connection is kept after an unanswered publish")
+		}
+	})
+
 	t.Run("while closing", func(t *testing.T) {
 		client, server := net.Pipe()
 		defer server.Close()
 		answered := make(chan error, 1)
-		go func() {
-			if _, err := packets.ReadPacket(server); err != nil {
-				answered <- err
-
-				return
-			}
-			_, err := (&packets.Connack{}).WriteTo(server)
-			answered <- err
-		}()
+		go func() { answered <- acceptConnect(server, &packets.Properties{ServerKeepAlive: new(uint16(0))}) }()
 		f := newMQTTFixture(t, mqttconn.SchemePlain, "unused")
 		if out, ok := f.open(t.Context(), client, ""); !ok {
 			t.Fatalf("open: %+v", out)
@@ -734,5 +783,351 @@ func TestMQTTCloseSendsADisconnect(t *testing.T) {
 
 	if got := broker.Disconnects(); len(got) != 1 || got[0] != packets.DisconnectNormalDisconnection {
 		t.Errorf("DISCONNECT reason codes %v, want one normal", got)
+	}
+}
+
+const (
+	mqttTestPayload = "payload-marker"
+	mqttBrokerText  = "words-of-the-broker"
+)
+
+// testBatch is a batch whose body starts with mqttTestPayload and has size
+// bytes, or is that text alone when it is longer.
+func testBatch(size int) *Batch {
+	body := []byte(mqttTestPayload)
+	if n := size - len(body); n > 0 {
+		body = append(body, bytes.Repeat([]byte("x"), n)...)
+	}
+
+	return &Batch{MessageID: "message-1", Seq: 7, Body: body}
+}
+
+// mustSend publishes b and checks the outcome.
+func (f *mqttFixture) mustSend(t *testing.T, b *Batch, kind OutcomeKind, reason string) {
+	t.Helper()
+
+	out := f.Send(t.Context(), b)
+	if out.Kind != kind || !strings.Contains(out.Reason, reason) || (out.Reason == "") != (kind == Confirmed) {
+		t.Fatalf("Send: %+v, want kind %d and a reason with %q\n%s", out, kind, reason, f.logs)
+	}
+	if out.Status != 0 {
+		t.Errorf("status %d, want none", out.Status)
+	}
+	for _, secret := range []string{mqttTestPayload, mqttTestPassword} {
+		if strings.Contains(out.Reason, secret) || strings.Contains(f.logs.String(), secret) {
+			t.Errorf("%q is in the reason or in the logs", secret)
+		}
+	}
+	if strings.Contains(out.Reason, mqttBrokerText) || strings.Count(f.logs.String(), mqttBrokerText) != len(f.logged("DEBUG", mqttBrokerText)) {
+		t.Errorf("the words of the broker are in %q or above the debug level:\n%s", out.Reason, f.logs)
+	}
+}
+
+// problems is how many lines are at warn or above.
+func (f *mqttFixture) problems() int {
+	return len(f.logged("WARN", "")) + len(f.logged("ERROR", ""))
+}
+
+// answerPublish answers the first PUBLISH with a, made from its packet id, and
+// accepts the others.
+func answerPublish(a func(id uint16) mqtttest.Answer) mqtttest.Script {
+	return mqtttest.Script{Publish: func(attempt int, p *packets.Publish) mqtttest.Answer {
+		if attempt == 1 {
+			return a(p.PacketID)
+		}
+
+		return mqtttest.Answer{Packet: &packets.Puback{PacketID: p.PacketID}}
+	}}
+}
+
+func TestMQTTPublishOutcomes(t *testing.T) {
+	puback := func(code byte) func(uint16) mqtttest.Answer {
+		return func(id uint16) mqtttest.Answer {
+			return mqtttest.Answer{Packet: &packets.Puback{PacketID: id, ReasonCode: code, Properties: &packets.Properties{ReasonString: mqttBrokerText}}}
+		}
+	}
+
+	tests := []struct {
+		name    string
+		answer  func(id uint16) mqtttest.Answer
+		timeout time.Duration
+		kind    OutcomeKind
+		reason  string
+		open    bool
+		level   string // of the one line logged; empty for none
+	}{
+		{name: "success", answer: puback(0x00), kind: Confirmed, open: true},
+		{name: "no matching subscribers", answer: puback(0x10), kind: Retry, reason: "no bridge is subscribed", open: true, level: "WARN"},
+		{name: "not authorized", answer: puback(0x87), kind: Suspend, reason: "plant/é/gw", level: "WARN"},
+		{name: "packet too large", answer: puback(0x95), kind: Split, reason: "0x95", open: true},
+		{name: "quota exceeded", answer: puback(0x97), kind: Retry, reason: "0x97", open: true, level: "WARN"},
+		{name: "topic name invalid", answer: puback(0x90), kind: Retry, reason: "0x90", level: "ERROR"},
+		{name: "payload format invalid", answer: puback(0x99), kind: Retry, reason: "0x99", level: "ERROR"},
+		{name: "implementation specific error", answer: puback(0x83), kind: Retry, reason: "0x83", level: "ERROR"},
+		{name: "code that is no PUBACK code", answer: puback(0x01), kind: Retry, reason: "0x01", level: "ERROR"},
+		{name: "no answer", answer: func(uint16) mqtttest.Answer { return mqtttest.Answer{} }, timeout: shortTimeout, kind: Retry, reason: "time limit", level: "WARN"},
+		{name: "dropped connection", answer: func(uint16) mqtttest.Answer { return mqtttest.Answer{Close: true} }, kind: Retry, reason: "connection ended", level: "WARN"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broker := mqtttest.StartScripted(t, answerPublish(tt.answer))
+			f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+			f.settings.Auth = &mqttconn.Auth{User: "agent", Password: "secret://env/PW"}
+			f.mustPrepare(t)
+			if tt.timeout > 0 {
+				f.timeout = tt.timeout
+			}
+
+			f.mustSend(t, testBatch(100), tt.kind, tt.reason)
+
+			lines := 0
+			if tt.level != "" {
+				lines = 1
+				if len(f.logged(tt.level, "seq=7")) != 1 {
+					t.Errorf("want a %s line naming the batch:\n%s", tt.level, f.logs)
+				}
+			}
+			if got := f.problems(); got != lines {
+				t.Errorf("%d lines at warn or above, want %d:\n%s", got, lines, f.logs)
+			}
+
+			if (f.conn != nil) != tt.open {
+				t.Fatalf("connection held: %t, want %t", f.conn != nil, tt.open)
+			}
+			if !tt.open {
+				broker.WaitClosed()
+
+				return
+			}
+			f.mustSend(t, testBatch(100), Confirmed, "")
+			if n := broker.Connects(); n != 1 {
+				t.Errorf("%d CONNECT packets, want the connection reused", n)
+			}
+		})
+	}
+}
+
+// TestMQTTReceiveMaximumZero: a broker that leaves no room for a publish, a
+// protocol error, ends in the time limit.
+func TestMQTTReceiveMaximumZero(t *testing.T) {
+	broker := mqtttest.StartScripted(t, answerConnect(connack(0, &packets.Properties{ReceiveMaximum: new(uint16(0))})))
+	f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+	f.mustPrepare(t)
+	f.timeout = shortTimeout
+
+	f.mustSend(t, testBatch(100), Retry, "time limit")
+	broker.WaitClosed()
+	if n := len(broker.Bodies()); f.conn != nil || n != 0 {
+		t.Errorf("connection held: %t, %d publishes; want neither", f.conn != nil, n)
+	}
+}
+
+// TestMQTTDisconnectWhilePublishing repeats each case: the publish fails
+// before the cause arrives, from another goroutine.
+func TestMQTTDisconnectWhilePublishing(t *testing.T) {
+	tests := []struct {
+		code   byte
+		kind   OutcomeKind
+		errors int
+	}{
+		{0x87, Suspend, 0},
+		{0x95, Split, 0},
+		{0x8B, Retry, 0},
+		{0x8E, Retry, 1},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("0x%02X", tt.code), func(t *testing.T) {
+			for range 50 {
+				broker := mqtttest.StartScripted(t, answerPublish(func(uint16) mqtttest.Answer {
+					return mqtttest.Answer{
+						Packet: &packets.Disconnect{ReasonCode: tt.code, Properties: &packets.Properties{ReasonString: mqttBrokerText}},
+						Close:  true,
+					}
+				}))
+				f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+				f.mustPrepare(t)
+
+				f.mustSend(t, testBatch(100), tt.kind, fmt.Sprintf("0x%02X", tt.code))
+				if f.conn != nil {
+					t.Fatal("the sender kept an ended connection")
+				}
+				if n := len(f.logged("ERROR", "client_id=client-1")); n != tt.errors || len(f.logged("ERROR", "")) != tt.errors {
+					t.Fatalf("%d errors naming the client id, want %d and no other:\n%s", n, tt.errors, f.logs)
+				}
+			}
+		})
+	}
+}
+
+func TestMQTTPublishPacket(t *testing.T) {
+	got := make(chan *packets.Publish, 1)
+	broker := mqtttest.StartScripted(t, mqtttest.Script{Publish: func(_ int, p *packets.Publish) mqtttest.Answer {
+		got <- p
+
+		return mqtttest.Answer{Packet: &packets.Puback{PacketID: p.PacketID}}
+	}})
+	f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+	b := testBatch(100)
+	f.mustPrepare(t)
+	f.mustSend(t, b, Confirmed, "")
+
+	p := <-got
+	if p.QoS != 1 || p.Retain || p.Duplicate || p.Topic != "plant/é/gw" {
+		t.Errorf("PUBLISH: QoS %d, retain %t, duplicate %t, topic %q", p.QoS, p.Retain, p.Duplicate, p.Topic)
+	}
+	if p.Properties != nil && !reflect.DeepEqual(p.Properties, &packets.Properties{}) {
+		t.Errorf("the PUBLISH carries properties: %+v", p.Properties)
+	}
+	if !bytes.Equal(p.Payload, b.Body) {
+		t.Error("the payload is not the body of the batch")
+	}
+}
+
+func TestMQTTBodyAtTheLimit(t *testing.T) {
+	const announced = 5000
+
+	wire := make(chan int64, 1)
+	broker := mqtttest.StartScripted(t, mqtttest.Script{
+		Connect: func(int, *packets.Connect) mqtttest.Answer {
+			return connack(0, &packets.Properties{MaximumPacketSize: new(uint32(announced))})
+		},
+		Publish: func(_ int, p *packets.Publish) mqtttest.Answer {
+			n, _ := p.WriteTo(io.Discard)
+			wire <- n
+
+			return mqtttest.Answer{Packet: &packets.Puback{PacketID: p.PacketID}}
+		},
+	})
+	f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+	f.mustPrepare(t)
+	limit := f.batcher.MaxBody()
+
+	f.mustSend(t, testBatch(limit), Confirmed, "")
+	if n := <-wire; n <= int64(limit) || n > announced {
+		t.Errorf("a packet of %d bytes for a body of %d, announced %d", n, limit, announced)
+	}
+
+	f.mustSend(t, testBatch(limit+1), Split, fmt.Sprint(limit))
+	f.mustSend(t, testBatch(limit), Confirmed, "")
+	if n := len(broker.Bodies()); n != 2 {
+		t.Errorf("%d publishes, want only the two that fit", n)
+	}
+	if n := broker.Connects(); n != 1 {
+		t.Errorf("%d CONNECT packets, want the connection kept", n)
+	}
+}
+
+// TestMQTTIdleConnectionLost: a connection lost between prepare and Send is
+// replaced within the same Send, on the terms of the new one.
+func TestMQTTIdleConnectionLost(t *testing.T) {
+	tests := []struct {
+		name   string
+		second mqtttest.Answer
+		kind   OutcomeKind
+		reason string
+		bodies int
+	}{
+		{"accepted", connack(0, nil), Confirmed, "", 1},
+		{"refused", connack(0x87, nil), Suspend, "CONNACK 0x87", 0},
+		{"smaller limit", connack(0, &packets.Properties{MaximumPacketSize: new(uint32(5000))}), Split, "larger", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broker := mqtttest.StartScripted(t, mqtttest.Script{Connect: func(attempt int, _ *packets.Connect) mqtttest.Answer {
+				if attempt == 1 {
+					a := connack(0, nil)
+					a.Close = true
+
+					return a
+				}
+
+				return tt.second
+			}})
+			f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+			f.mustPrepare(t)
+			<-f.conn.client.Done()
+
+			f.mustSend(t, testBatch(6000), tt.kind, tt.reason)
+			if n := broker.Connects(); n != 2 {
+				t.Errorf("%d CONNECT packets, want 2", n)
+			}
+			if n := len(broker.Bodies()); n != tt.bodies {
+				t.Errorf("%d publishes, want %d", n, tt.bodies)
+			}
+			if tt.kind == Confirmed && f.problems() != 0 {
+				t.Errorf("an idle connection replaced is no problem to log:\n%s", f.logs)
+			}
+		})
+	}
+}
+
+func TestMQTTTakenOverWhileIdle(t *testing.T) {
+	broker := mqtttest.StartScripted(t, mqtttest.Script{})
+	f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+	f.mustPrepare(t)
+
+	broker.Send(&packets.Disconnect{ReasonCode: packets.DisconnectSessionTakenOver})
+	for end := (mqttEnd{}); end.disconnect == nil; {
+		end = <-f.conn.ended
+	}
+	if n := len(f.logged("ERROR", "client_id=client-1")); n != 1 {
+		t.Errorf("%d errors naming the client id, want 1:\n%s", n, f.logs)
+	}
+
+	f.mustSend(t, testBatch(100), Confirmed, "")
+	if n := f.problems(); n != 1 {
+		t.Errorf("%d lines at warn or above, want only the error:\n%s", n, f.logs)
+	}
+}
+
+func TestMQTTCancelledPublish(t *testing.T) {
+	arrived := make(chan struct{})
+	broker := mqtttest.StartScripted(t, answerPublish(func(uint16) mqtttest.Answer {
+		close(arrived)
+
+		return mqtttest.Answer{}
+	}))
+	f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+	f.mustPrepare(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		<-arrived
+		cancel()
+	}()
+
+	if out := f.Send(ctx, testBatch(100)); out != (Outcome{Kind: Retry}) {
+		t.Errorf("Send: %+v, want a Retry without a reason", out)
+	}
+	broker.WaitClosed()
+	if f.conn != nil || f.problems() != 0 {
+		t.Errorf("connection held: %t, logs:\n%s", f.conn != nil, f.logs)
+	}
+}
+
+// failingPinger is a keepalive that fails, after before.
+type failingPinger struct {
+	paho.Pinger
+	before func()
+}
+
+func (p failingPinger) Run(context.Context, net.Conn, uint16) error {
+	p.before()
+
+	return errors.New("ping")
+}
+
+// TestMQTTPingCutShortIsNoCause: a ping that fails because the client has
+// ended reports nothing, any other failure is reported.
+func TestMQTTPingCutShortIsNoCause(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	if err := (quietPinger{failingPinger{before: func() {}}}).Run(ctx, nil, mqttKeepAlive); err == nil {
+		t.Error("Run() = nil for a failed ping")
+	}
+	if err := (quietPinger{failingPinger{before: cancel}}).Run(ctx, nil, mqttKeepAlive); err != nil {
+		t.Errorf("Run() = %v after the end of the client, want nil", err)
 	}
 }

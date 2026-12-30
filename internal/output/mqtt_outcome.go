@@ -67,3 +67,43 @@ func connectErrorOutcome(err error, clientCert bool) Outcome {
 
 	return Outcome{Kind: Retry, Reason: reason}
 }
+
+// pubackOutcome is the outcome of a PUBACK with code for a publish on topic.
+// 0x10 is a success for MQTT, but the broker kept nothing of the message.
+func pubackOutcome(code byte, topic string) Outcome {
+	kind, text := Retry, "the broker refused the batch"
+	switch code {
+	case packets.PubackSuccess:
+		return Outcome{Kind: Confirmed}
+	case packets.PubackNoMatchingSubscribers:
+		text = "no bridge is subscribed to the topic " + topic
+	case packets.PubackNotAuthorized:
+		kind, text = Suspend, "the broker does not authorize publishing on the topic "+topic
+	case packets.DisconnectPacketTooLarge: // not in the standard's list for PUBACK
+		kind, text = Split, "the packet is too large for the broker"
+	case packets.PubackQuotaExceeded:
+		text = "a quota of the broker is exceeded"
+	case packets.PubackTopicNameInvalid:
+		text = "the broker does not accept the topic " + topic
+	case packets.PubackPayloadFormatInvalid:
+		text = "the broker does not accept the format of the payload"
+	}
+
+	return Outcome{Kind: kind, Reason: fmt.Sprintf("PUBACK 0x%02X: %s", code, text)}
+}
+
+// disconnectOutcome is the outcome of a publish that the broker answered with
+// a DISCONNECT with code.
+func disconnectOutcome(code byte) Outcome {
+	kind, text := Retry, "the broker ended the connection"
+	switch code {
+	case packets.DisconnectNotAuthorized:
+		kind, text = Suspend, "the broker does not authorize this client"
+	case packets.DisconnectPacketTooLarge:
+		kind, text = Split, "the packet is too large for the broker"
+	case packets.DisconnectSessionTakenOver:
+		text = "another client connected with the same client id"
+	}
+
+	return Outcome{Kind: kind, Reason: fmt.Sprintf("DISCONNECT 0x%02X: %s", code, text)}
+}

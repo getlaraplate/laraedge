@@ -60,7 +60,10 @@ type mqttSender struct {
 	conn *mqttConn
 }
 
-var _ preparer = (*mqttSender)(nil)
+var (
+	_ Sender   = (*mqttSender)(nil)
+	_ preparer = (*mqttSender)(nil)
+)
 
 // mqttConn is an accepted connection to the broker. Its client owns the
 // goroutines that read it and keep it alive; close ends them.
@@ -112,18 +115,165 @@ func (noAuth) Authenticate(*paho.Auth) *paho.Auth {
 
 func (noAuth) Authenticated() {}
 
+// quietPinger is the keepalive of the library without the error of a ping cut
+// short by the end of the client itself: it would compete with the DISCONNECT
+// that ended it for the cause of the end.
+type quietPinger struct{ paho.Pinger }
+
+func (p quietPinger) Run(ctx context.Context, conn net.Conn, keepAlive uint16) error {
+	err := p.Pinger.Run(ctx, conn, keepAlive)
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	return err
+}
+
 // prepare connects to the broker before the next batch is sealed, unless a
 // live connection is held; after ReloadCredentials it always connects again.
 func (s *mqttSender) prepare(ctx context.Context) (Outcome, bool) {
-	if !s.reloadPending.Swap(false) && s.conn != nil {
-		select {
-		case <-s.conn.client.Done():
-		default:
-			return Outcome{}, true
-		}
+	if !s.reloadPending.Swap(false) && s.connected() {
+		return Outcome{}, true
 	}
 
 	return s.connect(ctx)
+}
+
+// connected reports whether a connection is held that is not known to have
+// ended.
+func (s *mqttSender) connected() bool {
+	if s.conn == nil {
+		return false
+	}
+
+	select {
+	case <-s.conn.client.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+// Send publishes b and waits for its PUBACK. A connection lost since prepare
+// is replaced once, before publishing. The connection stays open only after an
+// answer that leaves no doubt about the next one; otherwise it is closed, so a
+// late PUBACK is never taken for the answer to another batch.
+func (s *mqttSender) Send(ctx context.Context, b *Batch) Outcome {
+	if !s.connected() {
+		if out, ok := s.connect(ctx); !ok {
+			return out
+		}
+	}
+
+	// A batch sealed under a larger limit, before this connection.
+	if limit := s.limiter.MaxBody(); len(b.Body) > limit {
+		return Outcome{Kind: Split, Reason: fmt.Sprintf("the batch is larger than the limit of %d bytes", limit)}
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+
+	// The library does not interrupt a blocked write when its context ends.
+	raw := s.conn.raw
+	stop := context.AfterFunc(pctx, func() { _ = raw.Close() })
+	out, keep := s.publish(pctx, b)
+	if expired := !stop(); expired || !keep {
+		s.close()
+	}
+
+	return out
+}
+
+// publish publishes b on the connection held, within ctx, and returns the
+// outcome and whether the connection can be used again.
+func (s *mqttSender) publish(ctx context.Context, b *Batch) (Outcome, bool) {
+	// No property: a broker may copy them into its PUBACK.
+	resp, err := s.conn.client.Publish(ctx, &paho.Publish{QoS: 1, Topic: s.settings.Topic, Payload: b.Body})
+	if resp != nil {
+		// The library returns an error too for a code of 0x80 or more.
+		return s.answered(b, resp)
+	}
+
+	// The publish fails before the cause of the end of the connection is known.
+	var end mqttEnd
+	if ctx.Err() == nil {
+		select {
+		case end = <-s.conn.ended:
+		case <-ctx.Done():
+		}
+	}
+
+	var out Outcome
+	switch {
+	case end.disconnect != nil:
+		out = disconnectOutcome(end.disconnect.ReasonCode)
+	case end.err != nil:
+		err = end.err
+		out = Outcome{Kind: Retry, Reason: "the connection ended before the PUBACK: " + err.Error()}
+	case errors.Is(ctx.Err(), context.Canceled):
+		// A shutdown, not a failure.
+		return Outcome{Kind: Retry}, false
+	default:
+		out = Outcome{Kind: Retry, Reason: "no PUBACK from the broker within the time limit"}
+	}
+
+	// The Loop logs a split.
+	if out.Kind != Split {
+		s.log.Warn("output: the batch was not confirmed; "+nextStep(out.Kind), "output", s.id, "topic", s.settings.Topic, "seq", b.Seq, "reason", out.Reason, "error", err)
+	}
+
+	return out, false
+}
+
+// answered logs the PUBACK of b unless it confirms or splits it, which the
+// Loop logs, and returns its outcome and whether the connection can be used
+// again.
+func (s *mqttSender) answered(b *Batch, resp *paho.PublishResponse) (Outcome, bool) {
+	out := pubackOutcome(resp.ReasonCode, s.settings.Topic)
+	s.brokerText(resp.Properties.ReasonString)
+
+	level, keep := slog.LevelError, false
+	switch resp.ReasonCode {
+	case packets.PubackSuccess, packets.DisconnectPacketTooLarge:
+		return out, true
+	case packets.PubackNoMatchingSubscribers, packets.PubackQuotaExceeded:
+		level, keep = slog.LevelWarn, true
+	case packets.PubackNotAuthorized:
+		level = slog.LevelWarn
+	}
+
+	s.log.Log(context.Background(), level, "output: the broker did not take the batch; "+nextStep(out.Kind), "output", s.id, "topic", s.settings.Topic, "seq", b.Seq, "reason", out.Reason)
+
+	return out, keep
+}
+
+// disconnected records the DISCONNECT of the broker as the end of c. It runs
+// on a goroutine of the client, also while no batch is being sent.
+func (s *mqttSender) disconnected(c *mqttConn, d *paho.Disconnect) {
+	if d.ReasonCode == packets.DisconnectSessionTakenOver {
+		s.log.Error("output: another client took over the session; the client id must be unique on the broker", "output", s.id, "client_id", s.clientID)
+	} else {
+		s.log.Debug("output: the broker ended the connection", "output", s.id, "code", fmt.Sprintf("0x%02X", d.ReasonCode))
+	}
+	s.brokerText(d.Properties.ReasonString)
+
+	c.end(mqttEnd{disconnect: d})
+}
+
+// brokerText logs the words of the broker, which go to the debug level only.
+func (s *mqttSender) brokerText(text string) {
+	if text != "" {
+		s.log.Debug("output: reason given by the broker", "output", s.id, "text", text)
+	}
+}
+
+// nextStep says in a log what the Loop does after an outcome of kind.
+func nextStep(kind OutcomeKind) string {
+	if kind == Suspend {
+		return "sending suspended"
+	}
+
+	return "backing off"
 }
 
 // ReloadCredentials makes the next prepare open a new connection, with the
@@ -220,9 +370,10 @@ func (s *mqttSender) open(ctx context.Context, raw net.Conn, password string) (O
 	c.client = paho.NewClient(paho.ClientConfig{
 		Conn:        packets.NewThreadSafeConn(raw),
 		AuthHandler: noAuth{},
+		PingHandler: quietPinger{paho.NewDefaultPinger()},
 		// Longer than the limits of the sender, which close the connection.
 		PacketTimeout:      2 * s.timeout,
-		OnServerDisconnect: func(d *paho.Disconnect) { c.end(mqttEnd{disconnect: d}) },
+		OnServerDisconnect: func(d *paho.Disconnect) { s.disconnected(c, d) },
 		OnClientError:      func(err error) { c.end(mqttEnd{err: err}) },
 	})
 
@@ -286,15 +437,8 @@ func (s *mqttSender) connectFailed(ctx context.Context, err error) Outcome {
 func (s *mqttSender) refused(connack *paho.Connack) Outcome {
 	out := connackOutcome(connack.ReasonCode)
 
-	next := "backing off"
-	if out.Kind == Suspend {
-		next = "sending suspended"
-	}
-
-	s.log.Warn("output: the broker refused the connection; "+next, "output", s.id, "reason", out.Reason)
-	if text := connack.Properties.ReasonString; text != "" {
-		s.log.Debug("output: reason given by the broker", "output", s.id, "text", text)
-	}
+	s.log.Warn("output: the broker refused the connection; "+nextStep(out.Kind), "output", s.id, "reason", out.Reason)
+	s.brokerText(connack.Properties.ReasonString)
 
 	return out
 }
