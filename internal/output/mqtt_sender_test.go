@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"math/big"
@@ -144,6 +145,7 @@ func TestMQTTConnectOutcomes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			broker := mqtttest.StartScripted(t, answerConnect(tt.answer))
 			f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+			f.settings.Auth = &mqttconn.Auth{User: "agent", Password: "secret://env/PW"}
 			if tt.timeout > 0 {
 				f.timeout = tt.timeout
 			}
@@ -151,6 +153,9 @@ func TestMQTTConnectOutcomes(t *testing.T) {
 			out := f.mustFail(t, tt.kind, tt.reason)
 			if strings.Contains(out.Reason, "certificate") {
 				t.Errorf("reason %q names a certificate that is not configured", out.Reason)
+			}
+			if strings.Contains(out.Reason, mqttTestPassword) || strings.Contains(f.logs.String(), mqttTestPassword) {
+				t.Error("the password is in the reason or in the logs")
 			}
 			if f.conn != nil {
 				t.Error("the sender kept a refused connection")
@@ -165,15 +170,21 @@ func TestMQTTConnectOutcomes(t *testing.T) {
 	}
 }
 
-func TestMQTTConnectNetworkError(t *testing.T) {
+// closedAddr is an address of this host where nothing listens.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	defer ln.Close()
 
-	f := newMQTTFixture(t, mqttconn.SchemePlain, addr)
+	return ln.Addr().String()
+}
+
+func TestMQTTConnectNetworkError(t *testing.T) {
+	f := newMQTTFixture(t, mqttconn.SchemePlain, closedAddr(t))
 	out := f.mustFail(t, Retry, "network error")
 	if strings.Contains(out.Reason, "MQTT 5") {
 		t.Errorf("reason %q blames the protocol of a broker that was not reached", out.Reason)
@@ -345,15 +356,12 @@ func TestMQTTBodyLimit(t *testing.T) {
 }
 
 func TestMQTTUnresolvedPasswordSuspends(t *testing.T) {
-	broker := mqtttest.StartScripted(t, mqtttest.Script{})
-	f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
+	f := newMQTTFixture(t, mqttconn.SchemePlain, closedAddr(t))
 	f.settings.Auth = &mqttconn.Auth{User: "agent", Password: "secret://env/PW"}
 	f.resolver = resolverFunc(func(ref string) (string, error) { return "", errors.New(ref + ": not set") })
 
+	// An attempted connection would end in a Retry.
 	f.mustFail(t, Suspend, "password")
-	if n := broker.Connects(); n != 0 {
-		t.Errorf("%d connections attempted", n)
-	}
 }
 
 // TestMQTTUnreadableCASuspends covers the client certificate files too.
@@ -398,6 +406,35 @@ func TestMQTTTLS(t *testing.T) {
 		f := newMQTTFixture(t, mqttconn.SchemeTLS, broker.Addr())
 		f.mustFail(t, Retry, "certificate of the broker")
 	})
+}
+
+// TestMQTTSilentTLSPeer: the time limit covers the TLS handshake too.
+func TestMQTTSilentTLSPeer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		// Ends when the client gives up.
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-served
+	})
+
+	f := newMQTTFixture(t, mqttconn.SchemeTLS, ln.Addr().String())
+	f.timeout = shortTimeout
+	f.mustFail(t, Retry, "time limit")
 }
 
 // testAuthority is a CA that issues certificates for a test.
