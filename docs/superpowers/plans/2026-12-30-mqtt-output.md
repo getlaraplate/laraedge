@@ -231,10 +231,10 @@ created_on: 2026-12-30
 **Interfaces:**
 - Consumes: `newBackend`, `checkDelivery`, `waitFor`, `startAgent`, the document of `configDocument`, `mqtttest`.
 
-- [ ] **Step 1: Write the test** `TestMQTTOutput`. The broker has TLS, one user and its password from `secret://env/`. A small relay in the test plays the bridge: it posts every payload the broker received on the topic, in order, to the fake backend's ingest route, which already checks the schema and that a `message_id` keeps its body and seq. Sequence: wait for batches; stop the broker; wait for the output in `backoff` on `/status`; restart; wait for new batches; stop the agent; relay the rest; `checkDelivery` (no gap in `source_seq`, no sample lost or repeated, no loss marker) and `checkOutput` (now also without the broker password).
-- [ ] **Step 2: Run** `go test -tags e2e -race ./internal/e2e -run TestMQTTOutput -count=3`. Expected: PASS. The feature exists already, so prove the test can fail: with `pubackOutcome` changed to confirm every code and the topic denied, no batch may be counted as delivered; then restore it.
-- [ ] **Step 3: Run** `go test -tags e2e -race ./internal/e2e`. Expected: PASS.
-- [ ] **Step 4: Commit** `test(e2e): deliver through an MQTT broker across its restart`.
+- [x] **Step 1: Write the test** `TestMQTTOutput`. The broker has TLS, one user and its password from `secret://env/`. A small relay in the test plays the bridge: it posts every payload the broker received on the topic, in order, to the fake backend's ingest route, which already checks the schema and that a `message_id` keeps its body and seq. Sequence: wait for batches; stop the broker; wait for the output in `backoff` on `/status`; restart; wait for new batches; stop the agent; relay the rest; `checkDelivery` (no gap in `source_seq`, no sample lost or repeated, no loss marker) and `checkOutput` (now also without the broker password).
+- [x] **Step 2: Run** `go test -tags e2e -race ./internal/e2e -run TestMQTTOutput -count=3`. Expected: PASS. The feature exists already, so prove the test can fail: with `pubackOutcome` changed to confirm every code and the topic denied, no batch may be counted as delivered; then restore it.
+- [x] **Step 3: Run** `go test -tags e2e -race ./internal/e2e`. Expected: PASS.
+- [x] **Step 4: Commit** `test(e2e): deliver through an MQTT broker across its restart`.
 
 ### Task 8: Documentation, the manual run, closing
 
