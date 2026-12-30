@@ -1,6 +1,6 @@
 # MQTT output: design
 
-**Status:** Draft, waiting for approval.
+**Status:** Approved by the user on 2026-12-30.
 
 **Date:** 2026-12-30
 
