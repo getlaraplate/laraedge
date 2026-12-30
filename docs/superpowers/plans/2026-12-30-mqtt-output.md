@@ -211,16 +211,16 @@ created_on: 2026-12-30
 - Consumes: `output.NewMQTT`, `mqttconn.ParseOutput`, `EffectiveClientID`.
 - Produces: `supervisor.Config.AgentID string`.
 
-- [ ] **Step 1: Write the failing tests.** `CheckBuild` accepts `laraplate-mqtt` and still refuses a keystore reference in its `auth.password`. In the supervisor, with `mqtttest`:
+- [x] **Step 1: Write the failing tests.** `CheckBuild` accepts `laraplate-mqtt` and still refuses a keystore reference in its `auth.password`. In the supervisor, with `mqtttest`:
   - `TestMQTTOutputDelivers`: a `simulated` input and the output; the envelopes arrive from the client `laraplate-edge-agent-7-OUT-main`; the output's status has its type and no clock offset.
   - `TestMQTTOutputUnreachableBrokerApplies`: with the broker stopped, `Apply` returns `applied` and the output goes to `backoff`.
   - `TestMQTTOutputTopicChangeKeepsTheBatch`: a denied topic suspends the output; applying a document with an allowed topic delivers the same `message_id` on the new topic.
   - `TestMQTTOutputRemovedClosesTheConnection`.
   - In `cmd/laraplate-edge`: `config validate` accepts the example of spec section 5, and refuses an input and an output with one broker and one client id.
-- [ ] **Step 2: Run** `go test ./internal/config/ ./internal/supervisor/ ./cmd/laraplate-edge/`. Expected: FAIL.
-- [ ] **Step 3: Implement.** `startOutput` chooses by type: plugin, `laraplate-mqtt`, else HTTP. `run.go` passes `boot.AgentID`. Update the comments of `CheckBuild`, `outputLoop`, `runningOutput` and `Config.Check`.
-- [ ] **Step 4: Run** `go test -race ./...`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(supervisor): run the laraplate-mqtt output`.
+- [x] **Step 2: Run** `go test ./internal/config/ ./internal/supervisor/ ./cmd/laraplate-edge/`. Expected: FAIL.
+- [x] **Step 3: Implement.** `startOutput` chooses by type: plugin, `laraplate-mqtt`, else HTTP. `run.go` passes `boot.AgentID`. Update the comments of `CheckBuild`, `outputLoop`, `runningOutput` and `Config.Check`.
+- [x] **Step 4: Run** `go test -race ./...`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(supervisor): run the laraplate-mqtt output`.
 
 ### Task 7: End to end
 
