@@ -496,6 +496,131 @@ func TestNextFitsMaxBody(t *testing.T) {
 	}
 }
 
+func TestLimitBodyShapesTheNextBatches(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	records := []model.Record{bulk(0), bulk(1), bulk(2), bulk(3), bulk(4), bulk(5)}
+	limit := envelopeSize(t, h, records[:3]...)
+	h.append(records...)
+
+	if !h.bt.LimitBody(limit) || h.bt.MaxBody() != limit {
+		t.Fatalf("LimitBody(%d) did not lower the limit: MaxBody() = %d", limit, h.bt.MaxBody())
+	}
+
+	var got []string
+	for len(got) < len(records) {
+		b := h.next()
+		if len(b.Body) > limit || len(b.Losses) != 0 {
+			t.Fatalf("batch of %d bytes with losses %v; want at most %d bytes and no marker", len(b.Body), b.Losses, limit)
+		}
+
+		got = append(got, bodySamples(t, b.Body)...)
+		h.confirm(b)
+	}
+
+	if want := []string{"temp=10", "temp=11", "temp=12", "temp=13", "temp=14", "temp=15"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("delivered %v, want %v", got, want)
+	}
+
+	if losses := h.buf.PendingLosses(); len(losses) != 0 {
+		t.Fatalf("PendingLosses() = %v, want none", losses)
+	}
+}
+
+func TestLimitBodyWithManyLossMarkers(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	markers := make([]model.Loss, 200)
+	for i := range markers {
+		markers[i] = bufferFull(model.Bulk, i, i, 1)
+		if err := h.buf.AddLoss(markers[i]); err != nil {
+			t.Fatalf("AddLoss() = %v", err)
+		}
+	}
+
+	withMarkers, err := envelope.Build("00000000-0000-7000-8000-000000000000", 0, h.clk.Now(), []model.Record{bulk(0)}, markers[:20])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	limit := len(withMarkers)
+	h.bt.LimitBody(limit)
+
+	var want, got []string
+	var delivered []model.Loss
+	appendNext := func() {
+		h.append(bulk(len(want)))
+		want = append(want, fmt.Sprintf("temp=%d", len(want)+10))
+	}
+	for range 4 {
+		appendNext()
+	}
+
+	for h.buf.Records() > 0 || len(h.buf.PendingLosses()) > 0 {
+		// Markers travel only with records: feed one when they outlast them.
+		if h.buf.Records() == 0 {
+			if len(want) == 90 {
+				t.Fatalf("%d markers still pending after %d records", len(h.buf.PendingLosses()), len(want))
+			}
+
+			appendNext()
+		}
+
+		b := h.next()
+		if len(b.Body) > limit {
+			t.Fatalf("batch of %d bytes, want at most %d", len(b.Body), limit)
+		}
+
+		got = append(got, bodySamples(t, b.Body)...)
+		delivered = append(delivered, b.Losses...)
+		h.confirm(b)
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("delivered records %v, want %v", got, want)
+	}
+
+	if !sameLosses(delivered, markers) {
+		t.Fatalf("delivered %d markers %v, want the %d added, once each and in order", len(delivered), delivered, len(markers))
+	}
+}
+
+func TestLimitBodyLeavesTheBatchInFlight(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	h.append(bulk(0), bulk(1), bulk(2))
+	sealed := h.next()
+	body := bytes.Clone(sealed.Body)
+
+	h.bt.LimitBody(envelopeSize(t, h, bulk(0)))
+
+	again := h.next()
+	if again != sealed || !bytes.Equal(again.Body, body) || again.Len() != 3 {
+		t.Fatalf("Next() after LimitBody = %d records, %d bytes; want the sealed batch unchanged", again.Len(), len(again.Body))
+	}
+}
+
+func TestLimitBodyRemoved(t *testing.T) {
+	const configured = 1 << 20
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: configured}).open()
+
+	for _, n := range []int{configured, configured + 1} {
+		if h.bt.LimitBody(n) || h.bt.MaxBody() != configured {
+			t.Fatalf("LimitBody(%d): MaxBody() = %d, want the configured %d and false", n, h.bt.MaxBody(), configured)
+		}
+	}
+
+	records := []model.Record{bulk(0), bulk(1), bulk(2)}
+	for _, n := range []int{0, -1} {
+		h.bt.LimitBody(envelopeSize(t, h, records[0]))
+		if h.bt.LimitBody(n) || h.bt.MaxBody() != configured {
+			t.Fatalf("LimitBody(%d): MaxBody() = %d, want the configured %d and false", n, h.bt.MaxBody(), configured)
+		}
+	}
+
+	h.append(records...)
+	if b := h.next(); b.Len() != len(records) {
+		t.Fatalf("batch of %d records after the limit was removed, want %d", b.Len(), len(records))
+	}
+}
+
 func TestNextDropsARecordLargerThanMaxBody(t *testing.T) {
 	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 600}).open()
 	big := model.SampleRecord(model.Sample{

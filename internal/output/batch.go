@@ -197,6 +197,8 @@ type Batcher struct {
 	log      *slog.Logger
 
 	current *Batch
+	// bodyLimit is the limit set by LimitBody; 0 is none.
+	bodyLimit int
 }
 
 // NewBatcher loads the inflight file and returns the batcher of the output
@@ -232,13 +234,34 @@ func NewBatcher(buf Buffer, inflight *Inflight, ids MessageIDs, clk clock.Clock,
 	return bt, nil
 }
 
+// LimitBody makes the batches sealed from now on fit the smaller of
+// BatchLimits.MaxBody and n bytes (a destination that announces its own size
+// limit); n <= 0 removes the limit. A batch already sealed is left as it is.
+// It reports whether the effective limit is below BatchLimits.MaxBody. Like
+// Next, it is called from the output's sending goroutine only.
+func (bt *Batcher) LimitBody(n int) bool {
+	bt.bodyLimit = max(n, 0)
+
+	return bt.MaxBody() < bt.limits.MaxBody
+}
+
+// MaxBody is the effective body limit of the next batches: BatchLimits.MaxBody,
+// or the lower one set by LimitBody.
+func (bt *Batcher) MaxBody() int {
+	if bt.bodyLimit > 0 {
+		return min(bt.bodyLimit, bt.limits.MaxBody)
+	}
+
+	return bt.limits.MaxBody
+}
+
 // Next returns the batch to send: the sealed batch not yet settled, unchanged,
 // or a new one. A new batch waits until the buffer holds a record, then until
 // it holds MaxSamples records or MaxWait has passed since the first record
 // waiting was appended, whichever comes first. It takes critical records first, then
 // bulk, up to MaxSamples, drops records from the tail until the envelope
-// fits MaxBody, and carries the pending loss markers. A record whose envelope
-// alone exceeds MaxBody can never be sent: it is dropped with a
+// fits MaxBody(), and carries the pending loss markers. A record whose
+// envelope alone exceeds MaxBody() cannot be sent: it is dropped with a
 // rejected_invalid marker (ruling R23).
 //
 // Sealing order: the batch takes the next source_seq and a new message id,
@@ -335,7 +358,7 @@ func (bt *Batcher) wait(ctx context.Context, idle bool) error {
 
 // seal builds, saves and returns a new batch. It returns no batch when the
 // buffer holds nothing readable, and retry when it dropped a record larger
-// than MaxBody, so that the next records are sealed at once.
+// than MaxBody(), so that the next records are sealed at once.
 func (bt *Batcher) seal() (*Batch, bool, error) {
 	crit, err := bt.buf.Read(model.Critical, 0, bt.limits.MaxSamples)
 	if err != nil {
@@ -412,11 +435,11 @@ func (bt *Batcher) seal() (*Batch, bool, error) {
 	return b, false, nil
 }
 
-// fit returns how many records and loss markers fit MaxBody and their
+// fit returns how many records and loss markers fit MaxBody() and their
 // envelope. Records are dropped from the tail first (binary search over the
 // count); when even the first record does not fit with the markers, markers
 // are dropped from the tail by halving. n is 0 when the first record alone
-// exceeds MaxBody.
+// exceeds MaxBody().
 func (bt *Batcher) fit(id string, seq uint64, sentAt time.Time, records []model.Record, losses []model.Loss) (int, int, []byte, error) {
 	build := func(n, k int) ([]byte, bool, error) {
 		body, err := envelope.Build(id, seq, sentAt, records[:n], losses[:k])
@@ -424,7 +447,7 @@ func (bt *Batcher) fit(id string, seq uint64, sentAt time.Time, records []model.
 			return nil, false, fmt.Errorf("output: build envelope: %w", err)
 		}
 
-		return body, len(body) <= bt.limits.MaxBody, nil
+		return body, len(body) <= bt.MaxBody(), nil
 	}
 
 	for k := len(losses); ; k /= 2 {
@@ -460,10 +483,10 @@ func (bt *Batcher) fit(id string, seq uint64, sentAt time.Time, records []model.
 	}
 }
 
-// reject drops the record e of queue p, which cannot fit MaxBody, with a
+// reject drops the record e of queue p, which cannot fit MaxBody(), with a
 // rejected_invalid marker when it is a sample, then acknowledges it.
 func (bt *Batcher) reject(p model.Priority, e buffer.Entry) error {
-	bt.log.Warn("output: dropping a record larger than max_body", "priority", p.String(), "device", e.Record.Device(), "max_body", bt.limits.MaxBody)
+	bt.log.Warn("output: dropping a record larger than max_body", "priority", p.String(), "device", e.Record.Device(), "max_body", bt.MaxBody())
 	if l, ok := bt.lossOf(p, []buffer.Entry{e}, model.LossRejectedInvalid, bt.clk.Now()); ok {
 		if err := bt.addLosses(l); err != nil {
 			return err
