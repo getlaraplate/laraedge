@@ -91,7 +91,7 @@ created_on: 2026-12-30
   - `func ParseOutput(raw json.RawMessage, prefix string) (Output, error)`.
   - `func (o Output) EffectiveClientID(agentID, outputID string) string`: the document's, else `laraplate-edge-<agent_id>-OUT-<output_id>`.
 
-- [ ] **Step 1: Write the failing tests.** `TestParseOutput`, prefix `outputs.0.config.`, whole messages:
+- [x] **Step 1: Write the failing tests.** `TestParseOutput`, prefix `outputs.0.config.`, whole messages:
 
 | `config` | Result |
 |---|---|
@@ -108,10 +108,10 @@ created_on: 2026-12-30
 | `qos: 0` | `outputs.0.config.qos: unknown field` |
 
   In `internal/config`: `laraplate-mqtt` without `config` gives `outputs.0.config: is required`; with `url` or `token`, `outputs.0.url: is not allowed` and `outputs.0.token: is not allowed`; a bad topic appears among the messages of `config.Parse`; a plain password gives a message at `outputs.0.config.auth.password`, once, and no message holds the value; `config` on `laraplate-http` stays refused. In `clientid_test.go`, new rows of `TestCheckClientIDs`: an output and an input on one broker with the same explicit id; two outputs with the same id; an output's default id against an input whose id is `out-x`: no message. The expected message of the first: `outputs.0.config.client_id: output "out" has the same broker and client id as input "a" (inputs.0); every mqtt input and output needs its own client id on a broker`. The input against input message does not change.
-- [ ] **Step 2: Run** `go test ./internal/mqttconn/ ./internal/config/ ./internal/input/mqtt/`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Schema: `config` allowed for `^(plugin:|laraplate-mqtt$)`, `url` and `token` refused for the same types, `config` required for `laraplate-mqtt`, its description updated. `builder.output` calls `ParseOutput` with `p.key("config").String() + "."` when the type matches and `config` is present, and appends the message unless `checkConfigSecrets` already added one for this output. `CheckClientIDs` walks the inputs, then the outputs, with one map; a `config` that does not parse is skipped.
-- [ ] **Step 4: Run** the same packages with `-race`. Expected: PASS, with the "mqtt still refused" and "mqtt output" cases of `CheckBuild` still refusing the type; give their documents a valid `config` and no `url` or `token`.
-- [ ] **Step 5: Commit** `feat(config): validate the laraplate-mqtt output`.
+- [x] **Step 2: Run** `go test ./internal/mqttconn/ ./internal/config/ ./internal/input/mqtt/`. Expected: FAIL.
+- [x] **Step 3: Implement.** Schema: `config` allowed for `^(plugin:|laraplate-mqtt$)`, `url` and `token` refused for the same types, `config` required for `laraplate-mqtt`, its description updated. `builder.output` calls `ParseOutput` with `p.key("config").String() + "."` when the type matches and `config` is present, and appends the message unless `checkConfigSecrets` already added one for this output. `CheckClientIDs` walks the inputs, then the outputs, with one map; a `config` that does not parse is skipped.
+- [x] **Step 4: Run** the same packages with `-race`. Expected: PASS, with the "mqtt still refused" and "mqtt output" cases of `CheckBuild` still refusing the type; give their documents a valid `config` and no `url` or `token`.
+- [x] **Step 5: Commit** `feat(config): validate the laraplate-mqtt output`.
 
 ### Task 3: The batcher's effective body limit
 
