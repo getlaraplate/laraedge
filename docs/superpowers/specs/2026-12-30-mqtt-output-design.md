@@ -209,6 +209,8 @@ These go in the user documentation.
   `backoff`. Lowering `batch.max_body` fixes it, for the batch already sealed too (section 7).
 - **A broker that answers `0x95` without announcing its limit** makes every larger batch split, as a `413` does over HTTP,
   and a one-record batch still refused is dropped with a marker. `batch.max_body` should be set below that limit.
+- **A limit lowered while a batch is in flight.** If the loss markers of that batch alone exceed the new limit, splitting
+  cannot make it fit and its first record is dropped with a marker. The next batches are sealed to the new limit.
 
 ## 10. Tests
 
@@ -218,7 +220,7 @@ These go in the user documentation.
   `packets` package, answers any `CONNACK`, `PUBACK` or `DISCONNECT`, or none. A table test covers every row of section
   7.
 - **Size limit.** Batches sealed after a `CONNACK` with a small limit fit it, also with many pending loss markers; a limit
-  that shrinks between two connections splits the batch in flight; no record is dropped in either case.
+  that shrinks between two connections splits the batch in flight. No record is dropped, save the case in section 9.
 - **Time** through the fake clock where the loop uses it; no assertion on durations, and no test that depends on timing.
 - **Leaks.** No goroutine or connection survives `Run`, also when it is stopped during a connect or a publish.
 - **Secrets.** The password never appears in logs, errors or `/status`.
