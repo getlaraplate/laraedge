@@ -40,7 +40,7 @@ created_on: 2026-12-30
 - A broker that refuses the client certificate under TLS 1.3 answers after the handshake, so it looks like a connection closed before the `CONNACK`: the reason must name the certificate too, not only MQTT 5. Test in Task 4.
 - The operator corrects the topic while a refused batch is in flight: the same batch, same `message_id`, goes to the new topic. Test in Task 6.
 - A second agent with the same client id takes the session while the output is idle: one error naming the client id, and the output recovers. Test in Task 5.
-- A body exactly at the broker's limit is sent, one byte more is split; the topic counts in bytes, not characters. Test in Task 4.
+- A body exactly at the broker's limit is sent, one byte more is split; the topic counts in bytes, not characters. Tests in Tasks 4 (limit) and 5 (publish).
 
 ## File structure
 
@@ -70,11 +70,11 @@ created_on: 2026-12-30
   - `func TLSConfig(settings *TLS) (*tls.Config, error)`, returning `ErrCAFile` or `ErrClientCertificate`; `func IsVerificationError(err error) bool`, the four `errors.As` checks of `connectError`.
 - The input maps `ErrCAFile` and `ErrClientCertificate` to its own `errCAFile` and `errClientCertificate`, whose texts do not change.
 
-- [ ] **Step 1: Write the failing tests** in `mqttconn_test.go`: `TestParseBrokerNamesThePrefix`, `TestParseAuthNamesThePrefix`, `TestParseTLSNamesThePrefix`, tables run with the prefixes `connection.` and `outputs.0.config.`, asserting whole messages. Rows: missing broker (`<prefix>broker: required`), credentials in the URL, a path, an empty port, `mqtts://b` giving `b:8883`, `mqtt://[::1]` giving `[::1]:1883`, a plain password (`<prefix>auth.password: must be a secret:// reference`), `cert_file` alone (`<prefix>tls.cert_file: needs key_file`), an unknown key. `TestTLSConfig`: a missing CA file is `ErrCAFile`; `MinVersion` is TLS 1.2 and `InsecureSkipVerify` false in every case.
-- [ ] **Step 2: Run** `go test ./internal/mqttconn/`. Expected: FAIL, undefined functions.
-- [ ] **Step 3: Move the code** and leave the aliases of R1. No message of the input changes.
-- [ ] **Step 4: Run** `go test -race ./internal/mqttconn/... ./internal/input/mqtt/... ./cmd/laraplate-edge/` and `go vet -tags e2e ./...`. Expected: PASS. `git diff -M` on `internal/input/mqtt/*_test.go` shows import lines only.
-- [ ] **Step 5: Commit** `refactor(mqtt): share the broker settings and the test broker between input and output`.
+- [x] **Step 1: Write the failing tests** in `mqttconn_test.go`: `TestParseBrokerNamesThePrefix`, `TestParseAuthNamesThePrefix`, `TestParseTLSNamesThePrefix`, tables run with the prefixes `connection.` and `outputs.0.config.`, asserting whole messages. Rows: missing broker (`<prefix>broker: required`), credentials in the URL, a path, an empty port, `mqtts://b` giving `b:8883`, `mqtt://[::1]` giving `[::1]:1883`, a plain password (`<prefix>auth.password: must be a secret:// reference`), `cert_file` alone (`<prefix>tls.cert_file: needs key_file`), an unknown key. `TestTLSConfig`: a missing CA file is `ErrCAFile`; `MinVersion` is TLS 1.2 and `InsecureSkipVerify` false in every case.
+- [x] **Step 2: Run** `go test ./internal/mqttconn/`. Expected: FAIL, undefined functions.
+- [x] **Step 3: Move the code** and leave the aliases of R1. No message of the input changes.
+- [x] **Step 4: Run** `go test -race ./internal/mqttconn/... ./internal/input/mqtt/... ./cmd/laraplate-edge/` and `go vet -tags e2e ./...`. Expected: PASS. `git diff -M` on `internal/input/mqtt/*_test.go` shows import lines only.
+- [x] **Step 5: Commit** `refactor(mqtt): share the broker settings and the test broker between input and output`.
 
 ### Task 2: The output's configuration
 
