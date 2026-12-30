@@ -1,12 +1,17 @@
 name: Release
 
-# A version tag (vX.Y.Z, made by the stack's ./version script) publishes a
-# GitHub Release with the agent binaries of the supported platforms, their
-# SHA-256 sums and the tag's section of CHANGELOG.md as notes. Run it by hand
-# with a tag to publish a release for a tag pushed before this workflow existed.
+# Every pull request checks that version.toml has notes in CHANGELOG.md. After a
+# push to master that raises version.toml, the reusable workflow of
+# getlaraplate/.github tags the version, and the jobs below publish a GitHub
+# Release with the agent binaries of the supported platforms, their SHA-256 sums
+# and the version's section of CHANGELOG.md as notes. The stack's version script
+# writes both files in a release pull request; nobody creates a version tag by
+# hand. A tag made by a workflow starts no other workflow, so the build runs
+# here, after the tag. Run it by hand with a tag to publish an existing tag again.
 on:
+  pull_request:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    branches: [master]
   workflow_dispatch:
     inputs:
       tag:
@@ -17,7 +22,19 @@ permissions:
   contents: read
 
 jobs:
+  release:
+    if: github.event_name != 'workflow_dispatch'
+    permissions:
+      contents: write
+    uses: getlaraplate/.github/.github/workflows/release.yml@main
+    with:
+      version-file: version.toml
+      github-release: false
+
   build:
+    needs: release
+    # Runs for a tag this run created, or for the tag given by hand; never after a failed release job.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (needs.release.result == 'success' && needs.release.outputs.created == 'true')) }}
     name: build (${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }})
     runs-on: ubuntu-latest
     strategy:
@@ -31,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || needs.release.outputs.tag }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -42,7 +59,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: '0'
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag || needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -74,14 +91,15 @@ jobs:
 
   publish:
     name: publish
-    needs: build
+    needs: [release, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag || needs.release.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-*
@@ -90,7 +108,7 @@ jobs:
       - name: Checksums and notes
         shell: bash
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag || needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum * > SHA256SUMS)
@@ -106,7 +124,7 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.tag || needs.release.outputs.tag }}
         run: |
           # 0.x versions come before the first public release: pre-releases.
           prerelease=()
