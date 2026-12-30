@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/getlaraplate/laraedge/internal/config"
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 // twoNodeDevices are press on the node g/n1 and saw on the node g/n2.

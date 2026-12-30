@@ -7,8 +7,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 func ptr[T any](v T) *T { return &v }

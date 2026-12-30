@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 func TestDecodePointKinds(t *testing.T) {

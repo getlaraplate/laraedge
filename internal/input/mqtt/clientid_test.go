@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/getlaraplate/laraedge/internal/config"
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 // clientIDInput is an mqtt input id with the given connection.

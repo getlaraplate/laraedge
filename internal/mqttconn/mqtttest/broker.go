@@ -1,5 +1,6 @@
 // Package mqtttest runs an in-process MQTT broker for the tests of the mqtt
-// driver (decision Q10). It is a test-only package: only _test.go files may
+// driver (decision Q10) and of what shares its connection settings (package
+// mqttconn). It is a test-only package: only _test.go files may
 // import it, so the broker library (mochi-mqtt, MIT) never reaches the
 // shipped binary.
 //

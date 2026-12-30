@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -23,20 +22,22 @@ import (
 	"github.com/getlaraplate/laraedge/internal/config"
 	"github.com/getlaraplate/laraedge/internal/docrules"
 	"github.com/getlaraplate/laraedge/internal/input/driverkit"
+	"github.com/getlaraplate/laraedge/internal/mqttconn"
 )
 
-// Schemes of the broker URL and their default ports (spec section 3).
+// Schemes of the broker URL and their default ports (spec section 3), shared
+// with the laraplate-mqtt output.
 const (
 	// SchemePlain is a TCP connection without TLS.
-	SchemePlain = "mqtt"
+	SchemePlain = mqttconn.SchemePlain
 	// SchemeTLS is a TCP connection with TLS.
-	SchemeTLS = "mqtts"
+	SchemeTLS = mqttconn.SchemeTLS
 	// DefaultPortPlain is the port of SchemePlain without an explicit one.
-	DefaultPortPlain = "1883"
+	DefaultPortPlain = mqttconn.DefaultPortPlain
 	// DefaultPortTLS is the port of SchemeTLS without an explicit one.
-	DefaultPortTLS = "8883"
+	DefaultPortTLS = mqttconn.DefaultPortTLS
 	// SecretScheme starts the reference of a secret.
-	SecretScheme = "secret://"
+	SecretScheme = mqttconn.SecretScheme
 )
 
 // Payload formats (spec section 3).
@@ -104,25 +105,10 @@ type Connection struct {
 }
 
 // Auth is a user name identity.
-type Auth struct {
-	// User is the user name.
-	User string
-	// Password is the secret:// reference: the driver resolves it at every
-	// connect, the value never passes through the configuration.
-	Password string
-}
+type Auth = mqttconn.Auth
 
 // TLS holds the TLS settings of an mqtts:// connection.
-type TLS struct {
-	// CAFile is a PEM file of trusted authorities; empty: the system pool.
-	CAFile string
-	// CertFile and KeyFile are the client certificate and key (mutual TLS),
-	// both set or both empty.
-	CertFile string
-	KeyFile  string
-	// ServerName overrides the name the server certificate is checked for.
-	ServerName string
-}
+type TLS = mqttconn.TLS
 
 // TimestampSpec says where the sample time is in a JSON payload.
 type TimestampSpec struct {
@@ -149,8 +135,6 @@ type Availability struct {
 
 var (
 	connectionFields   = []string{"broker", "client_id", "auth", "tls", "format", "qos", "persistent_session", "keepalive", "max_payload", "timestamp", "topics", "availability", "rebirth"}
-	authFields         = []string{"user", "password"}
-	tlsFields          = []string{"ca_file", "cert_file", "key_file", "server_name"}
 	timestampFields    = []string{"path", "format"}
 	topicOverrideKeys  = []string{"timestamp"}
 	availabilityFields = []string{"device", "topic", "online", "offline"}
@@ -158,8 +142,6 @@ var (
 )
 
 const (
-	brokerShape     = "connection.broker: want mqtt://<host>[:<port>] or mqtts://<host>[:<port>]"
-	authShape       = `connection.auth: want "anonymous" or {user, password}`
 	keepAliveShape  = "connection.keepalive: want a positive duration such as 30s"
 	maxPayloadShape = "connection.max_payload: want 1 byte to 16MiB, as bytes or a size such as 256KiB"
 	topicsKeyShape  = "connection.topics: topic must be non-empty without + or #"
@@ -175,35 +157,37 @@ func ParseConnection(raw json.RawMessage, cfg config.Input) (Connection, error) 
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return Connection{}, errors.New("connection: must be an object")
 	}
-	for _, key := range sortedKeys(fields) {
+	for _, key := range mqttconn.SortedKeys(fields) {
 		if !slices.Contains(connectionFields, key) {
 			return Connection{}, docrules.UnknownKey("connection.", key)
 		}
 	}
 
 	var conn Connection
-	if err := parseBroker(fields, &conn); err != nil {
+	broker, err := mqttconn.ParseBroker(fields, "connection.")
+	if err != nil {
 		return Connection{}, err
 	}
+	conn.Broker = broker
 	if v, ok := fields["tls"]; ok {
 		if conn.Broker.Scheme != SchemeTLS {
 			return Connection{}, errors.New("connection.tls: needs an mqtts:// broker")
 		}
-		tlsSettings, err := parseTLS(v)
+		tlsSettings, err := mqttconn.ParseTLS(v, "connection.")
 		if err != nil {
 			return Connection{}, err
 		}
 		conn.TLS = tlsSettings
 	}
 	if v, ok := fields["auth"]; ok {
-		auth, err := parseAuth(v)
+		auth, err := mqttconn.ParseAuth(v, "connection.")
 		if err != nil {
 			return Connection{}, err
 		}
 		conn.Auth = auth
 	}
 	if _, ok := fields["client_id"]; ok {
-		if err := stringField(fields, "connection.client_id", "client_id", &conn.ClientID); err != nil {
+		if err := mqttconn.StringField(fields, "connection.client_id", "client_id", &conn.ClientID); err != nil {
 			return Connection{}, err
 		}
 		if conn.ClientID == "" {
@@ -253,126 +237,6 @@ func ParseConnection(raw json.RawMessage, cfg config.Input) (Connection, error) 
 	return conn, nil
 }
 
-// parseBroker decodes `broker`, required, and fills in the default port when
-// the URL has none; a colon without a port (mqtt://b:) is refused.
-func parseBroker(fields map[string]json.RawMessage, conn *Connection) error {
-	var text string
-	if err := stringField(fields, "connection.broker", "broker", &text); err != nil {
-		return err
-	}
-	if text == "" {
-		return errors.New("connection.broker: required")
-	}
-	u, err := url.Parse(text)
-	if err != nil || (u.Scheme != SchemePlain && u.Scheme != SchemeTLS) || u.Hostname() == "" || u.Opaque != "" {
-		return errors.New(brokerShape)
-	}
-	if u.User != nil {
-		return errors.New("connection.broker: must not contain credentials")
-	}
-	if u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(text, "?#") {
-		return errors.New("connection.broker: must not contain a path or query")
-	}
-	if strings.HasSuffix(u.Host, ":") {
-		return errors.New("connection.broker: empty port")
-	}
-	port := u.Port()
-	switch {
-	case port == "" && u.Scheme == SchemeTLS:
-		port = DefaultPortTLS
-	case port == "":
-		port = DefaultPortPlain
-	default:
-		if n, ok := digits(port, 65535); !ok || n == 0 {
-			return errors.New(brokerShape)
-		}
-	}
-	u.Host = net.JoinHostPort(u.Hostname(), port)
-	conn.Broker = u
-	return nil
-}
-
-// parseTLS decodes `tls`: an object of file paths and a server name. A client
-// certificate needs its key and the other way round. There is no option to
-// skip the verification of the server certificate.
-func parseTLS(raw json.RawMessage) (*TLS, error) {
-	fields, err := objectFields(raw, "connection.tls")
-	if err != nil {
-		return nil, err
-	}
-	for _, key := range sortedKeys(fields) {
-		if !slices.Contains(tlsFields, key) {
-			return nil, docrules.UnknownKey("connection.tls.", key)
-		}
-	}
-	var t TLS
-	for _, f := range []struct {
-		key string
-		dst *string
-	}{{"ca_file", &t.CAFile}, {"cert_file", &t.CertFile}, {"key_file", &t.KeyFile}, {"server_name", &t.ServerName}} {
-		if err := stringField(fields, "connection.tls."+f.key, f.key, f.dst); err != nil {
-			return nil, err
-		}
-	}
-	switch {
-	case t.CertFile != "" && t.KeyFile == "":
-		return nil, errors.New("connection.tls.cert_file: needs key_file")
-	case t.KeyFile != "" && t.CertFile == "":
-		return nil, errors.New("connection.tls.key_file: needs cert_file")
-	}
-	return &t, nil
-}
-
-// parseAuth decodes `auth`: the string "anonymous" (nil result), or an object
-// holding a user and the secret:// reference of its password.
-func parseAuth(raw json.RawMessage) (*Auth, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, errors.New(authShape)
-	}
-	switch trimmed[0] {
-	case '"':
-		var text string
-		if err := json.Unmarshal(trimmed, &text); err != nil || text != "anonymous" {
-			return nil, errors.New(authShape)
-		}
-		return nil, nil
-	case '{':
-	default:
-		return nil, errors.New(authShape)
-	}
-
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &fields); err != nil || fields == nil {
-		return nil, errors.New(authShape)
-	}
-	for _, key := range sortedKeys(fields) {
-		if !slices.Contains(authFields, key) {
-			return nil, docrules.UnknownKey("connection.auth.", key)
-		}
-	}
-	var a Auth
-	if err := stringField(fields, "connection.auth.user", "user", &a.User); err != nil {
-		return nil, err
-	}
-	if a.User == "" {
-		return nil, errors.New("connection.auth.user: required")
-	}
-	if _, ok := fields["password"]; !ok {
-		return nil, errors.New("connection.auth.password: required")
-	}
-	if err := stringField(fields, "connection.auth.password", "password", &a.Password); err != nil {
-		return nil, err
-	}
-	if a.Password == "" {
-		return nil, errors.New("connection.auth.password: required")
-	}
-	if rest, ok := strings.CutPrefix(a.Password, SecretScheme); !ok || rest == "" {
-		return nil, errors.New("connection.auth.password: must be a secret:// reference")
-	}
-	return &a, nil
-}
-
 // parseFormat decodes `format`: json, the default, or sparkplug_b.
 func parseFormat(fields map[string]json.RawMessage, conn *Connection) error {
 	conn.Format = FormatJSON
@@ -380,7 +244,7 @@ func parseFormat(fields map[string]json.RawMessage, conn *Connection) error {
 		return nil
 	}
 	var format string
-	if err := stringField(fields, "connection.format", "format", &format); err != nil {
+	if err := mqttconn.StringField(fields, "connection.format", "format", &format); err != nil {
 		return err
 	}
 	switch format {
@@ -466,17 +330,17 @@ func parseSize(raw json.RawMessage) (int, error) {
 // parseTimestamp decodes a {path, format} object; name is the path the errors
 // name.
 func parseTimestamp(raw json.RawMessage, name string) (*TimestampSpec, error) {
-	fields, err := objectFields(raw, name)
+	fields, err := mqttconn.ObjectFields(raw, name)
 	if err != nil {
 		return nil, err
 	}
-	for _, key := range sortedKeys(fields) {
+	for _, key := range mqttconn.SortedKeys(fields) {
 		if !slices.Contains(timestampFields, key) {
 			return nil, docrules.UnknownKey(name+".", key)
 		}
 	}
 	var spec TimestampSpec
-	if err := stringField(fields, name+".path", "path", &spec.Path); err != nil {
+	if err := mqttconn.StringField(fields, name+".path", "path", &spec.Path); err != nil {
 		return nil, err
 	}
 	if spec.Path == "" {
@@ -485,7 +349,7 @@ func parseTimestamp(raw json.RawMessage, name string) (*TimestampSpec, error) {
 	if _, err := splitPath(spec.Path); err != nil {
 		return nil, errors.New(name + ".path: " + err.Error())
 	}
-	if err := stringField(fields, name+".format", "format", &spec.Format); err != nil {
+	if err := mqttconn.StringField(fields, name+".format", "format", &spec.Format); err != nil {
 		return nil, err
 	}
 	if spec.Format == "" {
@@ -518,20 +382,20 @@ func pointTopics(cfg config.Input) map[string]bool {
 // that a point of the input uses (pointTopics; nil skips that check). The
 // topic is never named in an error, since it comes from the document.
 func parseTopics(raw json.RawMessage, pointTopics map[string]bool) (map[string]TopicOverride, error) {
-	entries, err := objectFields(raw, "connection.topics")
+	entries, err := mqttconn.ObjectFields(raw, "connection.topics")
 	if err != nil {
 		return nil, err
 	}
 	topics := make(map[string]TopicOverride, len(entries))
-	for _, topic := range sortedKeys(entries) {
+	for _, topic := range mqttconn.SortedKeys(entries) {
 		if topicProblem(topic) != "" {
 			return nil, errors.New(topicsKeyShape)
 		}
-		fields, err := objectFields(entries[topic], "connection.topics.*")
+		fields, err := mqttconn.ObjectFields(entries[topic], "connection.topics.*")
 		if err != nil {
 			return nil, err
 		}
-		for _, key := range sortedKeys(fields) {
+		for _, key := range mqttconn.SortedKeys(fields) {
 			if !slices.Contains(topicOverrideKeys, key) {
 				return nil, docrules.UnknownKey("connection.topics.*.", key)
 			}
@@ -580,18 +444,18 @@ func parseAvailability(raw json.RawMessage, cfg config.Input, pointTopics map[st
 }
 
 func parseAvailabilityEntry(raw json.RawMessage, name string, cfg config.Input) (string, Availability, error) {
-	fields, err := objectFields(raw, name)
+	fields, err := mqttconn.ObjectFields(raw, name)
 	if err != nil {
 		return "", Availability{}, err
 	}
-	for _, key := range sortedKeys(fields) {
+	for _, key := range mqttconn.SortedKeys(fields) {
 		if !slices.Contains(availabilityFields, key) {
 			return "", Availability{}, docrules.UnknownKey(name+".", key)
 		}
 	}
 
 	var device string
-	if err := stringField(fields, name+".device", "device", &device); err != nil {
+	if err := mqttconn.StringField(fields, name+".device", "device", &device); err != nil {
 		return "", Availability{}, err
 	}
 	if device == "" {
@@ -602,7 +466,7 @@ func parseAvailabilityEntry(raw json.RawMessage, name string, cfg config.Input) 
 	}
 
 	var a Availability
-	if err := stringField(fields, name+".topic", "topic", &a.Topic); err != nil {
+	if err := mqttconn.StringField(fields, name+".topic", "topic", &a.Topic); err != nil {
 		return "", Availability{}, err
 	}
 	switch topicProblem(a.Topic) {
@@ -616,7 +480,7 @@ func parseAvailabilityEntry(raw json.RawMessage, name string, cfg config.Input) 
 		key string
 		dst *string
 	}{{"online", &a.Online}, {"offline", &a.Offline}} {
-		if err := stringField(fields, name+"."+f.key, f.key, f.dst); err != nil {
+		if err := mqttconn.StringField(fields, name+"."+f.key, f.key, f.dst); err != nil {
 			return "", Availability{}, err
 		}
 		if *f.dst == "" {
@@ -718,41 +582,9 @@ func CheckPoint(p config.Point) error {
 	return nil
 }
 
-// objectFields decodes raw as a JSON object; name is the path the error names.
-func objectFields(raw json.RawMessage, name string) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return nil, errors.New(name + ": must be an object")
-	}
-	return fields, nil
-}
-
-// stringField decodes the JSON string at key into dst when the key is present;
-// name is the path the error names. A JSON null is not a string: encoding/json
-// would leave dst as it was.
-func stringField(fields map[string]json.RawMessage, name, key string, dst *string) error {
-	v, ok := fields[key]
-	if !ok {
-		return nil
-	}
-	if isNull(v) || json.Unmarshal(v, dst) != nil {
-		return errors.New(name + ": must be a string")
-	}
-	return nil
-}
-
 // isNull reports whether raw is the JSON literal null.
 func isNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
-}
-
-func sortedKeys(m map[string]json.RawMessage) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // digits parses a non-empty run of ASCII digits no greater than limit. A sign,

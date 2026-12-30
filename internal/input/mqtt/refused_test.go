@@ -12,8 +12,8 @@ import (
 	"time"
 
 	edgeinput "github.com/getlaraplate/laraedge/internal/input"
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 // logBuffer collects the JSON log lines of a logger, safe for concurrent use.

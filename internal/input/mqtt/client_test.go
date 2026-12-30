@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 // waitTimeout bounds every wait on the in-process broker; reaching it fails

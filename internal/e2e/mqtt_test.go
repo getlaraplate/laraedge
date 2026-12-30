@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 // mqttMarker is the value of the state signal while the agent runs: no log
