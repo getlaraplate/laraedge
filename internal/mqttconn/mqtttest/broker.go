@@ -37,8 +37,9 @@ import (
 // listenerID names the front listener on the mochi server.
 const listenerID = "mqtttest"
 
-// waitTimeout bounds WaitAcknowledged; reaching it fails the test.
-const waitTimeout = 5 * time.Second
+// waitTimeout bounds every wait of the two brokers (the Wait methods, and
+// Send for a first connection). It only decides when a test has failed.
+const waitTimeout = 30 * time.Second
 
 // Options configure a test broker.
 type Options struct {

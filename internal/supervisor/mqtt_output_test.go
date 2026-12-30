@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/eclipse/paho.golang/packets"
+
 	"github.com/getlaraplate/laraedge/internal/config"
 	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/output"
@@ -126,8 +128,13 @@ func TestMQTTOutputTopicChangeKeepsTheBatch(t *testing.T) {
 	}
 }
 
+// TestMQTTOutputRemovedClosesTheConnection has no keepalive: the library pings
+// right after connecting, and an answer that finds the socket closed can reset
+// the connection and discard the DISCONNECT.
 func TestMQTTOutputRemovedClosesTheConnection(t *testing.T) {
-	broker := mqtttest.StartScripted(t, mqtttest.Script{})
+	broker := mqtttest.StartScripted(t, mqtttest.Script{Connect: func(int, *packets.Connect) mqtttest.Answer {
+		return mqtttest.Answer{Packet: &packets.Connack{Properties: &packets.Properties{ServerKeepAlive: new(uint16(0))}}}
+	}})
 	f := newFixture(t, withAgentID)
 	f.mustApply(f.mqttDocument(1, broker.Addr(), mqttTestTopic))
 	waitFor(t, "the birth published and confirmed", func() bool {

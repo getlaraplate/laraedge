@@ -774,8 +774,11 @@ func TestMQTTCloseWithoutConnection(t *testing.T) {
 	f.close()
 }
 
+// TestMQTTCloseSendsADisconnect has no keepalive: the library pings right after
+// connecting, and an answer that finds the socket closed can reset the
+// connection and discard the DISCONNECT.
 func TestMQTTCloseSendsADisconnect(t *testing.T) {
-	broker := mqtttest.StartScripted(t, mqtttest.Script{})
+	broker := mqtttest.StartScripted(t, answerConnect(connack(0, &packets.Properties{ServerKeepAlive: new(uint16(0))})))
 	f := newMQTTFixture(t, mqttconn.SchemePlain, broker.Addr())
 	f.mustPrepare(t)
 	f.close()

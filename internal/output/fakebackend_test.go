@@ -137,7 +137,8 @@ func (be *backend) serve(w http.ResponseWriter, r *http.Request) {
 		be.got <- req
 		<-r.Context().Done()
 
-		return
+		// A return would answer 200, which may still reach the client.
+		panic(http.ErrAbortHandler)
 	}
 
 	w.Header().Set("Date", be.clk.Now().UTC().Format(http.TimeFormat))
