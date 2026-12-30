@@ -124,15 +124,15 @@ created_on: 2026-12-30
   - `func (bt *Batcher) LimitBody(n int) bool`: the batches sealed from now on fit the smaller of `BatchLimits.MaxBody` and `n`; `n <= 0` removes the limit. It returns whether the effective limit is below `BatchLimits.MaxBody`. Called from the output's sending goroutine only, like `Next`.
   - `func (bt *Batcher) MaxBody() int`: the effective limit.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `TestLimitBodyShapesTheNextBatches`: six bulk records, `LimitBody(envelopeSize of three)`; the bodies of all the batches fit and together hold the six records in order, with no loss marker.
   - `TestLimitBodyWithManyLossMarkers`: 200 pending markers and four records under a limit that holds one record and about 20 markers; after confirming until the buffer is empty, every record and every marker has been delivered once and every body fits.
   - `TestLimitBodyLeavesTheBatchInFlight`: a batch sealed before `LimitBody` is returned unchanged by `Next`.
   - `TestLimitBodyRemoved`: `LimitBody(0)` returns false and `MaxBody()` is the configured limit; a limit above the configured one changes nothing.
-- [ ] **Step 2: Run** `go test ./internal/output/ -run LimitBody`. Expected: FAIL, undefined.
-- [ ] **Step 3: Implement**; `fit` and `reject` use `MaxBody()`. If markers alone never leave room for a record at some step of `fit`, the halving already there handles it: do not change the algorithm.
-- [ ] **Step 4: Run** `go test -race ./internal/output/`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(output): let a sender lower the body limit of the next batches`.
+- [x] **Step 2: Run** `go test ./internal/output/ -run LimitBody`. Expected: FAIL, undefined.
+- [x] **Step 3: Implement**; `fit` and `reject` use `MaxBody()`. If markers alone never leave room for a record at some step of `fit`, the halving already there handles it: do not change the algorithm.
+- [x] **Step 4: Run** `go test -race ./internal/output/`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(output): let a sender lower the body limit of the next batches`.
 
 ### Task 4: The sender connects
 
