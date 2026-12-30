@@ -347,6 +347,9 @@ func TestBrowseSparkplugRebirthAsksOnlyAddressedNodes(t *testing.T) {
 	b.Publish("spBv1.0/g/NBIRTH/n1", payload(ptr(uint64(0)), mqtttest.BdSeq(1), temp(1, 20.5)), false, 1)
 	b.Publish("spBv1.0/g/NDATA/n1", payload(ptr(uint64(1)), temp(1, 21)), false, 1)
 	b.WaitPublished(id, 1)
+	// The rebirth follows the NBIRTH, so the NDATA may still be on its way: the
+	// window closes only once both messages of g/n1 were handled.
+	waitFor(t, events, traceBrowseMessage, 2)
 	clk.BlockUntil(t, 1)
 	clk.Advance(time.Second)
 	r := <-done
