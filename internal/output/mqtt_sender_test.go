@@ -266,6 +266,13 @@ func TestMQTTConnectPacket(t *testing.T) {
 			if e := p.Properties.SessionExpiryInterval; e != nil && *e != 0 {
 				t.Errorf("session expiry %d, want 0", *e)
 			}
+			if m := p.Properties.ReceiveMaximum; m == nil || *m != 1 {
+				t.Error("the CONNECT does not set the receive maximum to 1")
+			}
+			// Absent means 1; with 0 the broker may omit its reason strings.
+			if i := p.Properties.RequestProblemInfo; i != nil && *i != 1 {
+				t.Errorf("request problem information %d, want 1", *i)
+			}
 			if tt.auth == nil {
 				if p.UsernameFlag || p.PasswordFlag {
 					t.Error("an anonymous CONNECT carries a user or password flag")

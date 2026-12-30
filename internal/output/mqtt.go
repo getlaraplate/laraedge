@@ -110,7 +110,9 @@ func NewMQTT(cfg MQTTConfig) (*MQTT, error) {
 // Run sends the batches of the output until ctx is done, then closes the
 // connection to the broker and returns nil; call it once. A batch is
 // confirmed only by a PUBACK with reason 0x00; one cut short by the end of
-// ctx stays in flight and is resent identical after a restart.
+// ctx stays in flight and is resent identical after a restart. A callback of
+// the library that reports the end of the connection may still log just after
+// Run has returned.
 func (m *MQTT) Run(ctx context.Context) error {
 	defer m.sender.close()
 
@@ -118,8 +120,9 @@ func (m *MQTT) Run(ctx context.Context) error {
 }
 
 // ReloadCredentials makes the output connect again, with the password and the
-// TLS files read again, before it seals the next batch, and ends a suspension
-// at once (bootstrap reload, SIGHUP).
+// TLS files read again, the next time it prepares to seal a batch, and ends a
+// suspension at once (bootstrap reload, SIGHUP). An output that already waits
+// for the records of a batch still sends that one on the current connection.
 func (m *MQTT) ReloadCredentials() {
 	m.loop.ReloadCredentials()
 }

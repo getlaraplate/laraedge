@@ -995,13 +995,14 @@ they prove the process is alive, not that every component makes progress.
 
 ## Network
 
-The agent only opens outbound connections to the URLs of its bootstrap and configuration document; it
-sends nothing anywhere else. With a `laraplate-mqtt` output and a local configuration file the agent needs no
-access to Laraplate: on that side it needs only the port of the broker (8883 by default, 1883 for a broker on the
-same machine). HTTPS uses the system root certificates and TLS 1.2 or later; certificate
-verification cannot be disabled. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured (loopback
-addresses are never proxied); MQTT connections do not use them. A custom CA bundle for networks that inspect
-TLS is not available for HTTPS in this build; the MQTT connections have `tls.ca_file`.
+The agent only opens outbound connections to the URLs of its bootstrap and configuration document; it sends
+nothing anywhere else. With a `laraplate-mqtt` output and a local configuration file the agent needs no access
+to Laraplate: on that side it needs only the port of the broker (8883 by default, 1883 for a broker on the same
+machine). HTTPS uses the system root certificates and TLS 1.2 or later; certificate verification cannot be
+disabled. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured (loopback addresses are never proxied). They
+have no effect on MQTT: the `laraplate-mqtt` output ignores every proxy variable, but an `mqtt` input goes
+through the proxy named by `all_proxy`, except for the hosts in `no_proxy`. A custom CA bundle for networks that
+inspect TLS is not available for HTTPS in this build; the MQTT connections have `tls.ca_file`.
 
 ## Troubleshooting
 

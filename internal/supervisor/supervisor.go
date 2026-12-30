@@ -1414,10 +1414,11 @@ func (s *Supervisor) Close() error {
 	return errors.Join(errs...)
 }
 
-// ReloadCredentials makes every running output resolve its token, or the
-// secrets of its plugin config, again before its next attempt and ends a
-// suspension at once (SIGHUP); a plugin output goes through its Loop
-// (ruling R3).
+// ReloadCredentials makes every running output resolve its token, its MQTT
+// password and TLS files, or the secrets of its plugin config, again before its
+// next attempt and ends a suspension at once (SIGHUP); a plugin output goes
+// through its Loop (ruling R3). An MQTT output applies them when it next
+// connects (output.MQTT.ReloadCredentials).
 func (s *Supervisor) ReloadCredentials() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

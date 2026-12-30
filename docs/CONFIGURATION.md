@@ -1623,13 +1623,16 @@ limit, and names the device in `last_error`. Laraplate is not told. A `birth` li
 cannot be split, so the broker's limit must be larger than the largest `birth`: count about 70 bytes per signal,
 more when the names are long. A device with 70 signals needs more than 5 KB.
 
+With a low limit on a small gateway, lower `batch.max_samples` too: it saves CPU while a backlog drains.
+
 **Limits to know before you use it.**
 
 - **After the broker's confirmation the data is in the broker's hands.** While the bridge is down the broker
   keeps the messages for it, up to its own limits, then drops them and tells nobody. Mosquitto's
-  `max_queued_messages` is 1000 per client by default. At one batch every 2 seconds that is about 33 minutes, and
-  all the agents behind the same bridge share it. Size `max_queued_messages`, `max_queued_bytes` and
-  `persistent_client_expiration` on the broker for the longest stop of the bridge you want to survive.
+  `max_queued_messages` is 1000 per client by default. At one batch every 2 seconds that is about 33 minutes,
+  and all the agents behind the same bridge share it: with ten such agents, about 3 minutes. Size
+  `max_queued_messages`, `max_queued_bytes` and `persistent_client_expiration` on the broker for the longest
+  stop of the bridge you want to survive.
 - **The topic is the identity.** Laraplate knows the source by the topic alone. Only the broker's access list
   stops one agent from writing as another. Give each agent its own user, with write access to its own topic only.
 - **The agent does not learn what Laraplate thinks of a message.** A message the bridge refuses becomes a
@@ -1639,11 +1642,12 @@ more when the names are long. A device with 70 signals needs more than 5 KB.
 - **A broker that has a size limit, does not announce it and only closes the connection** keeps the output in
   `backoff`. Lower `batch.max_body` below that limit: the batch already waiting is then split too.
 - **A broker that answers "too large" (`0x95`) without announcing its limit** makes every larger batch split, and
-  a single record still refused is dropped, a device `birth` with an error log only. Mosquitto 2.0 does this with `message_size_limit`. Set
-  `batch.max_body` below that limit.
-- **A limit lowered while a batch is waiting.** When the loss markers of that batch alone are larger than the new
-  limit, splitting cannot make it fit, and its first record is dropped (a sample with a marker). The next batches fit the
-  new limit.
+  a single record still refused is dropped, a device `birth` with an error log only. Mosquitto 2.0 does this
+  with `message_size_limit`: set `batch.max_body` below that limit. Better, use Mosquitto's `max_packet_size`
+  instead: the broker announces it, so the agent fits its batches to it. It applies to every client of the broker.
+- **A limit lowered while a batch is waiting.** When the loss markers of that batch alone are larger than the
+  new limit, splitting cannot make it fit, and its first record is dropped (a sample with a marker). The next
+  batches fit the new limit.
 - **A broker may answer "taken" even when nobody is subscribed.** MQTT allows it. The agent then cannot know that
   the data was thrown away.
 - **No clock check.** MQTT carries no server time, so `/status` has no `clock_offset_seconds` for this output, and
@@ -1943,11 +1947,12 @@ cut and sending resumes from the confirmed position. A fully confirmed segment i
 process values. A signal belongs to one class, so its samples keep their order. Each batch carries the
 `critical` records first.
 
-**Sending.** The output seals a batch (one `laraplate-machine/1` envelope with a UUIDv7 `message_id`
-and the next `source_seq`), writes it to `inflight`, and sends it until the backend settles it. After a
-temporary error or a restart the identical batch is sent again, so the backend recognises it (over HTTP it
-answers `200 duplicate`) instead of storing it twice. A single record whose envelope alone exceeds `batch.max_body` can never be
-sent: a sample is dropped with a `rejected_invalid` marker, a device `birth` or `death` with an error log only.
+**Sending.** The output seals a batch (one `laraplate-machine/1` envelope with a UUIDv7 `message_id` and the
+next `source_seq`), writes it to `inflight`, and sends it until the backend settles it. After a temporary error
+or a restart the identical batch is sent again, so the backend recognises it (over HTTP it answers
+`200 duplicate`) instead of storing it twice. A single record whose envelope alone exceeds `batch.max_body` can never
+be sent: a sample is dropped with a `rejected_invalid` marker, a device `birth` or `death` with an error log
+only.
 
 These are the answers of `laraplate-http`. Those of a broker are under [MQTT output](#mqtt-output), those of a
 plugin under [Plugin outputs](#plugin-outputs).

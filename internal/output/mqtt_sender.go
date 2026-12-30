@@ -66,7 +66,9 @@ var (
 )
 
 // mqttConn is an accepted connection to the broker. Its client owns the
-// goroutines that read it and keep it alive; close ends them.
+// goroutines that read it and keep it alive; close ends them. It does not wait
+// for the callbacks of the client that report the end of the connection, each on
+// a goroutine of its own: one may still log just after MQTT.Run has returned.
 type mqttConn struct {
 	raw    net.Conn
 	client *paho.Client
@@ -173,7 +175,9 @@ func (s *mqttSender) Send(ctx context.Context, b *Batch) Outcome {
 	pctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	// The library does not interrupt a blocked write when its context ends.
+	// The library does not interrupt a blocked write when its context ends. A
+	// shutdown takes this path too: the socket closes without a DISCONNECT,
+	// which is harmless with no will and a session that expires at once.
 	raw := s.conn.raw
 	stop := context.AfterFunc(pctx, func() { _ = raw.Close() })
 	out, keep := s.publish(pctx, b)
@@ -377,7 +381,19 @@ func (s *mqttSender) open(ctx context.Context, raw net.Conn, password string) (O
 		OnClientError:      func(err error) { c.end(mqttEnd{err: err}) },
 	})
 
-	packet := &paho.Connect{ClientID: s.clientID, CleanStart: true, KeepAlive: mqttKeepAlive}
+	packet := &paho.Connect{
+		ClientID:   s.clientID,
+		CleanStart: true,
+		KeepAlive:  mqttKeepAlive,
+		Properties: &paho.ConnectProperties{
+			// Nothing is ever received: the library allocates a queue of this
+			// many packets, 65535 without it.
+			ReceiveMaximum: new(uint16(1)),
+			// With Properties set, false would ask the broker for no reason
+			// strings.
+			RequestProblemInfo: true,
+		},
+	}
 	if auth := s.settings.Auth; auth != nil {
 		packet.UsernameFlag, packet.Username = true, auth.User
 		packet.PasswordFlag, packet.Password = true, []byte(password)

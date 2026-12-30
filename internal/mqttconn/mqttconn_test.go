@@ -1,14 +1,21 @@
 package mqttconn_test
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/getlaraplate/laraedge/internal/mqttconn"
 	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
@@ -137,6 +144,7 @@ func TestTLSConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	ca := mqtttest.Start(t, mqtttest.Options{TLS: true}).CA()
+	certFile, keyFile, certDER := clientPair(t)
 
 	tests := []struct {
 		name     string
@@ -146,6 +154,7 @@ func TestTLSConfig(t *testing.T) {
 		{name: "system defaults"},
 		{name: "empty", settings: &mqttconn.TLS{}},
 		{name: "CA file and server name", settings: &mqttconn.TLS{CAFile: ca, ServerName: "broker"}},
+		{name: "client certificate", settings: &mqttconn.TLS{CertFile: certFile, KeyFile: keyFile}},
 		{name: "missing CA file", settings: &mqttconn.TLS{CAFile: missing}, wantErr: mqttconn.ErrCAFile},
 		{name: "CA file without a certificate", settings: &mqttconn.TLS{CAFile: notPEM}, wantErr: mqttconn.ErrCAFile},
 		{name: "missing client certificate", settings: &mqttconn.TLS{CertFile: missing, KeyFile: missing}, wantErr: mqttconn.ErrClientCertificate},
@@ -168,8 +177,50 @@ func TestTLSConfig(t *testing.T) {
 			if wantPool := tt.settings != nil && tt.settings.CAFile != ""; wantPool != (conf.RootCAs != nil) {
 				t.Errorf("RootCAs set = %v, want %v", conf.RootCAs != nil, wantPool)
 			}
+			if tt.settings == nil || tt.settings.CertFile == "" {
+				if len(conf.Certificates) != 0 {
+					t.Errorf("%d client certificates, want none", len(conf.Certificates))
+				}
+
+				return
+			}
+			if len(conf.Certificates) != 1 || len(conf.Certificates[0].Certificate) != 1 || !bytes.Equal(conf.Certificates[0].Certificate[0], certDER) || conf.Certificates[0].PrivateKey == nil {
+				t.Error("Certificates does not hold the client certificate and its key")
+			}
 		})
 	}
+}
+
+// clientPair writes a self-signed certificate and its key as PEM files and
+// returns their paths and the DER of the certificate.
+func clientPair(t *testing.T) (certFile, keyFile string, der []byte) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	if der, err = x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key); err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	certFile, keyFile = filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key")
+	for path, block := range map[string]*pem.Block{
+		certFile: {Type: "CERTIFICATE", Bytes: der},
+		keyFile:  {Type: "EC PRIVATE KEY", Bytes: keyDER},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return certFile, keyFile, der
 }
 
 func TestIsVerificationError(t *testing.T) {

@@ -103,6 +103,8 @@ func ParseBroker(fields map[string]json.RawMessage, prefix string) (*url.URL, er
 	case port == "":
 		port = DefaultPortPlain
 	default:
+		// ParseUint accepts any number of leading zeros: the length keeps a
+		// long zero-padded port refused.
 		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 || len(port) > 10 {
 			return nil, errors.New(shape)
 		}

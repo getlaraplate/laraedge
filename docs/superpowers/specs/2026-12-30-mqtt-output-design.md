@@ -110,8 +110,9 @@ reconnection and metrics are the loop's, unchanged; batching gains one thing, th
 and its loop and closes the connection when `Run` returns.
 
 - **When it connects.** In `prepare`, before a batch is sealed, when there is no live connection. The connection then
-  stays open between batches, with a keepalive of 30 seconds. If it drops while the output waits for data, the next
-  `Send` connects again once before publishing; if that fails, the outcome is the connection's (section 7).
+  stays open between batches, with a keepalive of 30 seconds, or the broker's Server Keep Alive when it sends one. If
+  it drops while the output waits for data, the next `Send` connects again once before publishing; if that fails, the
+  outcome is the connection's (section 7).
 - **The broker's size limit shapes the batches.** The `CONNACK` may announce a maximum packet size, and `prepare` runs
   before a batch is sealed. So `prepare` gives the `Batcher` an effective body limit: the smaller of `batch.max_body` and
   the announced size less the topic and the packet overhead. It is set again at every connection, and a warning once per
@@ -120,8 +121,11 @@ and its loop and closes the connection when `Run` returns.
   all the loss markers in the first half, so markers larger than the limit would never fit. An announced size that leaves
   less than 4 KiB for the body is `Retry` with an error log, since almost every record would be dropped as too large.
 - **Library settings that matter.** `PacketTimeout` defaults to 10 seconds and must be raised to the limits below. An
-  `AuthHandler` that does nothing must be set: without one, a `CONNACK` naming an authentication method makes the library
-  panic in its own goroutine and stops the agent. TLS connections need the library's `NewThreadSafeConn`.
+  `AuthHandler` that does nothing must be set: without one, a `CONNACK` naming an authentication method makes the
+  library panic in its own goroutine and stops the agent. The `CONNECT` sets Receive Maximum to 1, since the output
+  never subscribes: without it the library allocates about 512 KiB per connection. Once its properties are set, the
+  library also needs `RequestProblemInfo: true`, or it asks the broker to leave out its reason strings. TLS
+  connections need the library's `NewThreadSafeConn`.
 - **Applying a document** never waits for the broker: an unreachable broker is `backoff`, not a failed output.
 - **Secrets and files** are read at every connection, so a rotated certificate is picked up. A password that does not
   resolve, or a TLS file that cannot be read, is `Suspend`, as an unresolved token is for HTTP.
@@ -131,8 +135,9 @@ and its loop and closes the connection when `Run` returns.
   connection itself at the deadline.
 - **After an unanswered or refused publish** the connection is closed, so a late `PUBACK` can never be taken for the
   answer to another batch. The exceptions are `0x10`, `0x97` and `Split`, after which it stays open.
-- **Shutdown** sends a normal `DISCONNECT`. A publish cut short leaves its batch in `inflight`, resent after the
-  restart; Laraplate discards the duplicate by `message_id`.
+- **Shutdown** sends a normal `DISCONNECT`, except during a publish: the socket is then closed without one, which is
+  harmless, since there is no will and the session expires at once. A publish cut short leaves its batch in
+  `inflight`, resent after the restart; Laraplate discards the duplicate by `message_id`.
 - **TLS** 1.2 or later, always verified. The parsing of broker, `auth` and `tls` and the building of the TLS
   configuration live in `internal/input/mqtt` today: they move to a package both sides import, with the input's
   behaviour and messages unchanged.
@@ -214,8 +219,9 @@ These go in the user documentation.
   can report a dropped `birth` or `death`. The log line names its kind, device, size and the limit, and `last_error`
   names it too. A birth cannot be split: the broker's limit must exceed the largest one, about 70 bytes per signal, so
   the 4 KiB accepted at least (section 6) are too few for a device of 70 signals.
-- **A limit lowered while a batch is in flight.** If the loss markers of that batch alone exceed the new limit, splitting
-  cannot make it fit and its first record is dropped (a sample with a marker). The next batches are sealed to the new limit.
+- **A limit lowered while a batch is in flight.** If the loss markers of that batch alone exceed the new limit,
+  splitting cannot make it fit and its first record is dropped (a sample with a marker). The next batches are sealed
+  to the new limit.
 
 ## 10. Tests
 

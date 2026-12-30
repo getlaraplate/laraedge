@@ -229,6 +229,49 @@ func TestMQTTDeniedTopicSuspends(t *testing.T) {
 	}
 }
 
+// TestMQTTWaitsForASubscriber: a batch nobody is subscribed to is kept, and
+// delivered once a bridge is.
+func TestMQTTWaitsForASubscriber(t *testing.T) {
+	var subscribed atomic.Bool
+	broker := mqtttest.StartScripted(t, mqtttest.Script{Publish: func(_ int, p *packets.Publish) mqtttest.Answer {
+		code := byte(packets.PubackNoMatchingSubscribers)
+		if subscribed.Load() {
+			code = packets.PubackSuccess
+		}
+
+		return mqtttest.Answer{Packet: &packets.Puback{PacketID: p.PacketID, ReasonCode: code}}
+	}})
+	r := newMQTTRun(t, broker.Addr(), output.BatchLimits{MaxSamples: 2, MaxBody: 1 << 20})
+	r.h.append(bulk(0), bulk(1))
+	sealed := r.h.next()
+	r.start()
+
+	r.waitState(output.Backoff)
+	if msg, _ := r.out.LastError(); !strings.Contains(msg, "0x10") {
+		t.Errorf("LastError() = %q, want the reason code", msg)
+	}
+	if n := r.h.buf.Records(); n != 2 {
+		t.Errorf("the buffer holds %d records, want the 2 of the batch", n)
+	}
+
+	subscribed.Store(true)
+	r.h.clk.Advance(time.Second)
+	r.waitDelivered()
+
+	bodies := broker.Bodies()
+	if len(bodies) != 2 {
+		t.Fatalf("%d publishes, want 2", len(bodies))
+	}
+	for i, body := range bodies {
+		if !bytes.Equal(body, sealed.Body) {
+			t.Errorf("publish %d is not the sealed batch", i)
+		}
+	}
+	if losses := r.h.buf.PendingLosses(); len(losses) != 0 {
+		t.Errorf("pending loss markers: %+v", losses)
+	}
+}
+
 func TestMQTTWrongPasswordSuspends(t *testing.T) {
 	const wrong = "wr0ng-value"
 

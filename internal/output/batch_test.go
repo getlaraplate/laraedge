@@ -559,6 +559,9 @@ func TestLimitBodyWithManyLossMarkers(t *testing.T) {
 	for h.buf.Records() > 0 || len(h.buf.PendingLosses()) > 0 {
 		// Markers travel only with records: feed one when they outlast them.
 		if h.buf.Records() == 0 {
+			// A guard against a loop that makes no progress. Halving leaves
+			// at least about 10 markers in a batch, so some 25 records take
+			// them all; from the 91st on the values have three digits.
 			if len(want) == 90 {
 				t.Fatalf("%d markers still pending after %d records", len(h.buf.PendingLosses()), len(want))
 			}

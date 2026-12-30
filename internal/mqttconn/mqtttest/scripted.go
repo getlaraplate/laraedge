@@ -1,6 +1,7 @@
 package mqtttest
 
 import (
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -221,7 +222,7 @@ func (b *Scripted) serve(c *scriptedConn) {
 			return
 		}
 
-		if !c.answer(b.next(p)) {
+		if !b.answer(c, b.next(p)) {
 			_, _ = io.Copy(io.Discard, c.raw)
 
 			return
@@ -259,11 +260,14 @@ func (b *Scripted) next(p *packets.ControlPacket) Answer {
 	}
 }
 
-// answer carries out a and reports whether the connection goes on. A failed
-// write is not reported: the client is gone, which the next read says.
-func (c *scriptedConn) answer(a Answer) bool {
+// answer carries out a on c and reports whether the connection goes on. A packet
+// that cannot be encoded is a mistake of the test and fails it. A failed write
+// is not reported: the client is gone, which the next read says.
+func (b *Scripted) answer(c *scriptedConn, a Answer) bool {
 	if a.Packet != nil {
-		_, _ = a.Packet.WriteTo(c.safe)
+		if _, err := a.Packet.WriteTo(c.safe); errors.Is(err, packets.ErrEncoding) {
+			b.t.Errorf("mqtttest: answer: %v", err)
+		}
 	}
 	if len(a.Raw) > 0 {
 		_, _ = c.safe.Write(a.Raw)
