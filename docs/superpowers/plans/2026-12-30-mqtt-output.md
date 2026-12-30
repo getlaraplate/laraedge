@@ -148,8 +148,8 @@ created_on: 2026-12-30
   - `mqttSender` with fields `id, clientID string`, `settings mqttconn.Output`, `resolver SecretResolver`, `limiter bodyLimiter`, `log *slog.Logger`, `timeout time.Duration` (30 s; tests shorten it); methods `prepare(ctx) (Outcome, bool)`, `connect(ctx) (Outcome, bool)`, `close()`, `ReloadCredentials()`.
   - `func connackOutcome(code byte) Outcome`, `func connectErrorOutcome(err error, clientCert bool) Outcome`.
 
-- [ ] **Step 1: Add the dependency:** `go get github.com/eclipse/paho.golang@v0.24.0`, then `go mod tidy` once the code imports it. Check that `go.mod` gains only that line and `go mod why github.com/gorilla/websocket` names no new path into the agent through `autopaho`.
-- [ ] **Step 2: Write the failing tests,** all against `StartScripted` unless said:
+- [x] **Step 1: Add the dependency:** `go get github.com/eclipse/paho.golang@v0.24.0`, then `go mod tidy` once the code imports it. Check that `go.mod` gains only that line and `go mod why github.com/gorilla/websocket` names no new path into the agent through `autopaho`.
+- [x] **Step 2: Write the failing tests,** all against `StartScripted` unless said:
   - `TestMQTTConnectOutcomes`, one row per line of the spec's `CONNACK` table: `0x86`, `0x87`, `0x8A`, `0x8C` are `Suspend`; `0x84`, a 3.1.1 refusal (`Raw: 20 02 00 01`) and a close before the `CONNACK` are `Retry` with a reason containing `MQTT 5`; `0x88`, `0x97` and no answer are `Retry`; maximum QoS 0 is `Retry` and logs an error.
   - `TestMQTTConnectPacket`: clean start, session expiry absent or 0, keepalive 30, the client id, user and password; no user or password flag when anonymous.
   - `TestMQTTAuthMethodDoesNotPanic`: a `CONNACK` with an authentication method connects; an `AUTH` packet before it ends in an outcome.
@@ -158,14 +158,14 @@ created_on: 2026-12-30
   - `TestMQTTTLS`, with `mqtttest.Start` and TLS: with the CA it connects; without it `Retry` with its own reason. `TestMQTTRefusedClientCertificate`: a TLS 1.3 listener in the test that requires a client certificate of another CA: `Retry`, and the reason contains `certificate`.
   - `TestMQTTReloadReconnects`: `prepare` twice gives one `CONNECT`; after `ReloadCredentials` the next `prepare` closes the connection and sends a second one with the newly resolved password.
   - `TestMQTTCancelledConnect`: a broker that never answers; cancelling the context ends `prepare`, and `WaitClosed` returns.
-- [ ] **Step 3: Run** `go test ./internal/output/ -run MQTT`. Expected: FAIL.
-- [ ] **Step 4: Implement.** What the library does not make obvious:
+- [x] **Step 3: Run** `go test ./internal/output/ -run MQTT`. Expected: FAIL.
+- [x] **Step 4: Implement.** What the library does not make obvious:
   - Dial with `tls.Dialer` or `net.Dialer` under a context of `timeout`, wrap the connection with `packets.NewThreadSafeConn`, and close it from a `context.AfterFunc` on that context until `Connect` has returned: a blocked write is not interrupted otherwise. If the function already ran, the attempt failed even when `Connect` returned no error.
   - `ClientConfig`: `PacketTimeout` twice `timeout`, so the sender's own limit always comes first; an `AuthHandler` whose `Authenticated` does nothing and whose `Authenticate` returns a non-nil `*paho.Auth` with non-nil `Properties`; `OnServerDisconnect` and `OnClientError` both send, without blocking, to one buffered channel per connection that carries the cause of its end.
   - The reason of an outcome is written here and holds no text of the broker. A connection closed before the `CONNACK` says that the broker may not support MQTT 5 and, when `cert_file` is set, that it may have refused the client certificate.
   - `close` sets a write deadline of 2 seconds, sends a normal `DISCONNECT` and waits for the client's end. It is safe without a connection.
-- [ ] **Step 5: Run** `go test -race ./internal/output/ ./internal/mqttconn/...`. Expected: PASS.
-- [ ] **Step 6: Commit** `feat(output): connect to an MQTT 5 broker`.
+- [x] **Step 5: Run** `go test -race ./internal/output/ ./internal/mqttconn/...`. Expected: PASS.
+- [x] **Step 6: Commit** `feat(output): connect to an MQTT 5 broker`.
 
 ### Task 5: Publishing and the output type
 
