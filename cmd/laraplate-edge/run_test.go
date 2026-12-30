@@ -20,6 +20,7 @@ import (
 	"github.com/getlaraplate/laraedge/internal/config"
 	"github.com/getlaraplate/laraedge/internal/input"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/supervisor"
 )
 
@@ -275,6 +276,28 @@ func TestRunAgentReloadResumesAnOutputWhoseTokenWasUnset(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(dataDir, "format")); err != nil || strings.TrimSpace(string(data)) != "1" {
 		t.Fatalf("data_dir/format = %q, %v; want 1", data, err)
 	}
+}
+
+// TestRunAgentConnectsAnMQTTOutputAsTheAgent checks that the default client
+// id of a laraplate-mqtt output carries the agent id of the bootstrap file.
+func TestRunAgentConnectsAnMQTTOutputAsTheAgent(t *testing.T) {
+	dir := t.TempDir()
+	broker := mqtttest.Start(t, mqtttest.Options{})
+	configFile := filepath.Join(dir, "config.json")
+	writeFile(t, configFile, `{"schema":"laraplate-edge-config/1","version":1,
+		"inputs":[{"id":"line","driver":"simulated","devices":[{"device":"press-07","points":[{"signal":"state","address":"state","read":"subscribe"}]}]}],
+		"outputs":[{"id":"main","type":"laraplate-mqtt","config":{"broker":"mqtt://`+broker.Addr()+`","topic":"t"},"batch":{"max_samples":1}}]}`)
+	bootstrapFile := filepath.Join(dir, "bootstrap.yaml")
+	writeFile(t, bootstrapFile, bootstrapYAML("plant-a-edge-01", configFile, filepath.Join(dir, "data")))
+
+	startAgent(t, bootstrapFile, agentDeps{
+		lookupEnv: (&fakeEnv{vars: map[string]string{}}).lookup,
+		clock:     clock.NewFake(time.Date(2026, 10, 19, 8, 0, 0, 0, time.UTC)),
+		drivers:   map[string]input.Factory{config.DriverSimulated: quietFactory},
+		logger:    slog.New(slog.DiscardHandler),
+	})
+
+	broker.WaitPublished("laraplate-edge-plant-a-edge-01-OUT-main", 1)
 }
 
 func TestRunAgentRefusesANewerDataDir(t *testing.T) {

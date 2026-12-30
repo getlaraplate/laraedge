@@ -113,6 +113,7 @@ func runAgent(ctx context.Context, bootstrapPath string, deps agentDeps, reload 
 		Store:      store,
 		Drivers:    inputDrivers(boot, resolver, log, deps.drivers),
 		Resolver:   resolver,
+		AgentID:    boot.AgentID,
 		ConfigDir:  configBaseDir(boot),
 		Provider:   boot.Config.Provider,
 		PluginsDir: boot.PluginsDir,

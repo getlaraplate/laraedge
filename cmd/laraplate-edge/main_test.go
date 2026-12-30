@@ -306,6 +306,62 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
+// TestConfigValidateMQTTOutput validates the example of section 5 of the
+// MQTT output spec, and refuses an input and an output that would take each
+// other's session on the broker.
+func TestConfigValidateMQTTOutput(t *testing.T) {
+	// The outputs are those of the spec; a document needs an input too.
+	const example = `schema: laraplate-edge-config/1
+inputs:
+  - id: plc
+    driver: modbus
+    connection: {transport: tcp, host: plc.example, port: 1502}
+    devices:
+      - device: press-07
+        points:
+          - {signal: speed, address: "hr:10", type: int16, read: {poll: 1s}}
+outputs:
+  - id: laraplate
+    type: laraplate-mqtt
+    config:
+      broker: mqtts://broker.plant.example:8883
+      topic: laraplate/laraplate-machine/1/gw-1
+      auth: {user: agent-gw-1, password: secret://env/BROKER_PASSWORD}
+      tls: {ca_file: /etc/laraplate-edge/plant-ca.crt}
+`
+	const collision = `schema: laraplate-edge-config/1
+inputs:
+  - id: press
+    driver: mqtt
+    connection: {broker: 'mqtts://broker.plant.example', client_id: gateway}
+    devices:
+      - device: press-07
+        points:
+          - {signal: temp, address: "plant/press/temp", type: float64, read: subscribe}
+outputs:
+  - id: laraplate
+    type: laraplate-mqtt
+    config: {broker: 'mqtts://broker.plant.example:8883', topic: t, client_id: gateway}
+`
+	dir := t.TempDir()
+
+	valid := filepath.Join(dir, "example.yaml")
+	writeFile(t, valid, example)
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"config", "validate", valid}, &stdout, &stderr); code != 0 || stdout.String() != valid+": valid\n" || stderr.Len() != 0 {
+		t.Errorf("example: exit code %d, stdout %q, stderr %q; want valid", code, stdout.String(), stderr.String())
+	}
+
+	refused := filepath.Join(dir, "collision.yaml")
+	writeFile(t, refused, collision)
+	stdout.Reset()
+	stderr.Reset()
+	want := refused + `: outputs.0.config.client_id: output "laraplate" has the same broker and client id as input "press" (inputs.0); every mqtt input and output needs its own client id on a broker` + "\n"
+	if code := run([]string{"config", "validate", refused}, &stdout, &stderr); code != exitFailure || stderr.String() != want {
+		t.Errorf("collision: exit code %d, stderr %q; want 1 and %q", code, stderr.String(), want)
+	}
+}
+
 // opcuaDoc is a document with two OPC UA inputs the driver refuses offline:
 // a NodeId with a namespace index out of syntax, and a user name over an
 // unprotected connection. The endpoint host never resolves.
