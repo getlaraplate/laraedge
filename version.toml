@@ -1,0 +1,2 @@
+# The release version of the agent. The release workflow tags it, and scripts/version.sh of the stack writes it.
+version = "0.2.0"
