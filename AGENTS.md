@@ -66,8 +66,8 @@
 ## Git
 
 - Commit only your own hunks. Never stash, reset or discard others' work.
-- Never push. The user pushes.
-- After commits here, the stack pointer needs a bump: `git add laraplate-edge` in the stack root.
+- Never push to `master`. Push a branch and open a pull request; `master` changes only through a merged pull request.
+- After commits here, the stack pointer needs a bump: `git add laraedge` in the stack root.
 
 ## Before final
 
