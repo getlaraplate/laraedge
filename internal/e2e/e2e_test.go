@@ -27,6 +27,11 @@ const (
 	agentToken = "e2e-agent-token-7c1d-SECRET"
 	// tokenEnv carries agentToken to the agent (secret://env/...).
 	tokenEnv = "LARAPLATE_EDGE_TOKEN"
+	// brokerPassword is the password of the broker of an MQTT output; it
+	// must never appear in the agent's output either.
+	brokerPassword = "e2e-broker-password-9b4e-SECRET"
+	// brokerPasswordEnv carries brokerPassword to the agent.
+	brokerPasswordEnv = "LARAPLATE_EDGE_BROKER_PASSWORD"
 	// agentVersion is linked into the binary and expected in the reports.
 	agentVersion = "e2e-1.0.0"
 
@@ -622,9 +627,9 @@ type agent struct {
 	exitErr  error
 }
 
-// startAgent runs the agent on the bootstrap file with the token in its
-// environment and without the systemd variables of the test's own
-// environment. A run still alive at the end of the test is killed.
+// startAgent runs the agent on the bootstrap file with the token and the
+// broker password in its environment and without the systemd variables of the
+// test's own environment. A run still alive at the end of the test is killed.
 func startAgent(t *testing.T, bootstrapFile string) *agent {
 	t.Helper()
 
@@ -659,13 +664,13 @@ func agentEnv() []string {
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		switch name {
-		case tokenEnv, "NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID":
+		case tokenEnv, brokerPasswordEnv, "NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID":
 			continue
 		}
 		env = append(env, kv)
 	}
 
-	return append(env, tokenEnv+"="+agentToken)
+	return append(env, tokenEnv+"="+agentToken, brokerPasswordEnv+"="+brokerPassword)
 }
 
 // done reports whether the process has exited.
@@ -743,13 +748,17 @@ func (a *agent) logLines() []string {
 }
 
 // checkOutput checks what the agent wrote: JSON log lines on stdout, no
-// data race, and never the token. A killed run may end on a cut line.
+// data race, and never the token or the broker password. A killed run may end
+// on a cut line.
 func (a *agent) checkOutput(t *testing.T, killed bool) {
 	t.Helper()
 
 	out, errOut := a.stdout.String(), a.stderr.String()
 	if strings.Contains(out+errOut, agentToken) {
 		t.Errorf("the agent output holds the token")
+	}
+	if strings.Contains(out+errOut, brokerPassword) {
+		t.Errorf("the agent output holds the broker password")
 	}
 	if strings.Contains(errOut, "DATA RACE") {
 		t.Errorf("the agent reported a data race:\n%s", errOut)
