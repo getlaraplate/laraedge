@@ -305,6 +305,9 @@ func TestSparkplugInputReplayedNDEATHIsAMissedBirth(t *testing.T) {
 			first.serving()
 			b.Publish(tNBIRTH, payload(ptr(uint64(0)), mqtttest.BdSeq(1), temp(1, 20.5)), false, 1)
 			first.waitSamples("temp", 1)
+			// An NBIRTH not yet acknowledged when the session closes is sent
+			// again to the next one, which would then see the node born.
+			b.WaitAcknowledged(first.in.clientID, 1)
 			first.close()
 
 			b.Publish(tNDEATH, ndeath(ptr(uint64(1))), false, 1)
