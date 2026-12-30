@@ -362,6 +362,18 @@ outputs:
 	}
 }
 
+// TestMQTTOutputExampleValidates: the document of examples/mqtt-output is
+// accepted offline, the settings of its output included.
+func TestMQTTOutputExampleValidates(t *testing.T) {
+	file := filepath.Join("..", "..", "examples", "mqtt-output", "config.yaml")
+
+	r := runCLI(t, "", "config", "validate", file)
+
+	if r.code != exitOK || r.stdout != file+": valid\n" || r.stderr != "" {
+		t.Errorf("config validate = %d, stdout %q, stderr %q, want exit 0 and valid", r.code, r.stdout, r.stderr)
+	}
+}
+
 // opcuaDoc is a document with two OPC UA inputs the driver refuses offline:
 // a NodeId with a namespace index out of syntax, and a user name over an
 // unprotected connection. The endpoint host never resolves.

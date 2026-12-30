@@ -1,0 +1,61 @@
+# Configuration document of the MQTT output demo: one simulated press, sent to
+# Laraplate through an MQTT 5 broker instead of HTTPS. Use it where the agent
+# can reach the broker but not Laraplate (docs/CONFIGURATION.md, "MQTT output").
+#
+# On the Laraplate side you need a machine source with transport mqtt and
+# normalizer canonical, and the bridge running: php artisan mes:machine-bridge.
+# On the broker you need one user for this agent, allowed to write to its own
+# topic only, and one user for the bridge, allowed to read it.
+#
+# Adjust the broker, the topic, the user and the CA file. The password is read
+# from the environment of the agent: export BROKER_PASSWORD before running it.
+# Check the document offline (it does not contact the broker):
+#   laraplate-edge config validate config.yaml
+
+schema: laraplate-edge-config/1
+version: 1
+
+inputs:
+  - id: press-line
+    driver: simulated
+    connection:
+      seed: 42
+      # A short scenario, inline. examples/simulated has a richer one.
+      scenario:
+        tick: 1s
+        initial: idle
+        states:
+          - {name: idle, transitions: {running: 0.2}}
+          - {name: running, producing: true, transitions: {idle: 0.01}}
+        cycle_time: {mean: 5s, stddev: 500ms}
+        scrap_rate: 0.02
+        measurements:
+          - {signal: press_force, mean: 182, stddev: 3.5, unit: kN}
+    devices:
+      - device: press-07
+        points:
+          - {signal: state, address: state, type: string, read: subscribe, priority: critical}
+          - {signal: good_count, address: good_count, type: uint32, unit: pcs, read: subscribe, priority: critical}
+          - {signal: scrap_count, address: scrap_count, type: uint32, unit: pcs, read: subscribe, priority: critical}
+          - {signal: press_force, address: press_force, type: float64, unit: kN, read: subscribe, priority: bulk}
+
+outputs:
+  - id: laraplate
+    type: laraplate-mqtt
+    config:
+      # mqtts:// is required, except for a broker on this same machine
+      # (mqtt://127.0.0.1). The default port is 8883 (1883 for mqtt://).
+      broker: mqtts://broker.plant.example:8883
+      # {prefix}/laraplate-machine/1/{source_code}: gw-1 is the code of the
+      # source in Laraplate, laraplate the default prefix of the bridge. When
+      # the source has its own mqtt_topic, write that one.
+      topic: laraplate/laraplate-machine/1/gw-1
+      # client_id: laraplate-edge-mqtt-output-demo-01-OUT-laraplate   # the default
+      # Leave auth out for an anonymous connection.
+      auth: {user: agent-gw-1, password: secret://env/BROKER_PASSWORD}
+      # The CA that signed the certificate of the broker. Leave tls out to use
+      # the CA certificates of the system. Use absolute paths.
+      tls: {ca_file: /etc/laraplate-edge/plant-ca.crt}
+    # These are the defaults. Lower max_body when the broker takes only smaller
+    # messages and does not announce its limit.
+    # batch: {max_samples: 1000, max_body: 1024KiB, max_wait: 2s}

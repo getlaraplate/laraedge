@@ -1,0 +1,17 @@
+# Bootstrap of the MQTT output demo. Run from this directory:
+#
+#   export BROKER_PASSWORD=...
+#   laraplate-edge run --bootstrap bootstrap.yaml
+#
+# The disk buffer and the applied configuration go under ./data (ignored by
+# git). The status endpoint binds its default, 127.0.0.1:9180. The agent_id
+# forms the default MQTT client id of the output,
+# laraplate-edge-<agent_id>-OUT-<output_id>, which must be unique on the broker.
+
+agent_id: mqtt-output-demo-01
+
+config:
+  provider: file
+  file: config.yaml
+
+data_dir: ./data
