@@ -199,6 +199,9 @@ type Batcher struct {
 	current *Batch
 	// bodyLimit is the limit set by LimitBody; 0 is none.
 	bodyLimit int
+	// onEventRejected, when set, is told in a short text of a device event
+	// that Next dropped for its size: no loss marker reports it.
+	onEventRejected func(msg string)
 }
 
 // NewBatcher loads the inflight file and returns the batcher of the output
@@ -261,8 +264,9 @@ func (bt *Batcher) MaxBody() int {
 // waiting was appended, whichever comes first. It takes critical records first, then
 // bulk, up to MaxSamples, drops records from the tail until the envelope
 // fits MaxBody(), and carries the pending loss markers. A record whose
-// envelope alone exceeds MaxBody() cannot be sent: it is dropped with a
-// rejected_invalid marker (ruling R23).
+// envelope alone exceeds MaxBody() cannot be sent: a sample is dropped with a
+// rejected_invalid marker (ruling R23), a device event, which no marker counts,
+// with an error log.
 //
 // Sealing order: the batch takes the next source_seq and a new message id,
 // is saved in inflight, and only then is marked sealed in the buffer and are
@@ -399,7 +403,12 @@ func (bt *Batcher) seal() (*Batch, bool, error) {
 			e = bulk[0]
 		}
 
-		return nil, true, bt.reject(p, e)
+		alone, err := envelope.Build(id, seq, sentAt, []model.Record{e.Record}, nil)
+		if err != nil {
+			return nil, false, fmt.Errorf("output: build envelope: %w", err)
+		}
+
+		return nil, true, bt.reject(p, e, len(alone))
 	}
 
 	kc := min(n, len(crit))
@@ -483,10 +492,14 @@ func (bt *Batcher) fit(id string, seq uint64, sentAt time.Time, records []model.
 	}
 }
 
-// reject drops the record e of queue p, which cannot fit MaxBody(), with a
-// rejected_invalid marker when it is a sample, then acknowledges it.
-func (bt *Batcher) reject(p model.Priority, e buffer.Entry) error {
-	bt.log.Warn("output: dropping a record larger than max_body", "priority", p.String(), "device", e.Record.Device(), "max_body", bt.MaxBody())
+// reject drops the record e of queue p, whose envelope of size bytes cannot
+// fit MaxBody(): a sample with a rejected_invalid marker, a device event with
+// an error log. Then it acknowledges it.
+func (bt *Batcher) reject(p model.Priority, e buffer.Entry, size int) error {
+	if e.Record.Event == nil {
+		bt.log.Warn("output: dropping a record larger than max_body", "priority", p.String(), "device", e.Record.Device(), "size", size, "max_body", bt.MaxBody())
+	}
+
 	if l, ok := bt.lossOf(p, []buffer.Entry{e}, model.LossRejectedInvalid, bt.clk.Now()); ok {
 		if err := bt.addLosses(l); err != nil {
 			return err
@@ -495,6 +508,11 @@ func (bt *Batcher) reject(p model.Priority, e buffer.Entry) error {
 
 	if err := bt.buf.Ack(p, e.Next); err != nil {
 		return fmt.Errorf("output: acknowledge a record larger than max_body: %w", err)
+	}
+
+	bt.logDroppedEvents([]buffer.Entry{e}, "size", size, "limit", bt.MaxBody())
+	if ev := e.Record.Event; ev != nil && bt.onEventRejected != nil {
+		bt.onEventRejected(fmt.Sprintf("the %s of device %q was dropped: its message of %d bytes is above the limit of %d", ev.Kind, ev.Device, size, bt.MaxBody()))
 	}
 
 	return nil
@@ -568,6 +586,7 @@ func (bt *Batcher) Shrink(b *Batch, n int) (*Batch, error) {
 	}
 
 	var markers []model.Loss
+	var lost []buffer.Entry
 	for _, p := range priorities {
 		gone, err := bt.vanished(p, rest[p])
 		if err != nil {
@@ -576,6 +595,7 @@ func (bt *Batcher) Shrink(b *Batch, n int) (*Batch, error) {
 			return nil, err
 		}
 
+		lost = append(lost, gone...)
 		if l, ok := bt.lossOf(p, gone, model.LossBufferFull, bt.clk.Now()); ok {
 			markers = append(markers, l)
 		}
@@ -594,15 +614,17 @@ func (bt *Batcher) Shrink(b *Batch, n int) (*Batch, error) {
 	}
 
 	bt.current = nb
+	bt.logDroppedEvents(lost, "reason", model.LossBufferFull)
 
 	return nb, nil
 }
 
 // Drop answers a 422, or a 413 on a one-record batch: b can never be
-// delivered. Its records leave a loss marker per priority with reason, the
-// loss markers it carried become pending again (they never reached the
-// backend), its records are acknowledged, and inflight is cleared with b's
-// seq as the next source_seq (ruling R24). The markers are made durable
+// delivered. Its samples leave a loss marker per priority with reason, each of
+// its device events an error log. The loss markers it carried become pending
+// again (they never reached the backend), its records are acknowledged, and
+// inflight is cleared with b's seq as the next source_seq (ruling R24). The
+// markers are made durable
 // before the records are acknowledged; when that fails, inflight is left
 // unchanged and the error returned, and a retry adds the markers again
 // (counted twice, never lost; ruling R41).
@@ -638,6 +660,9 @@ func (bt *Batcher) Drop(b *Batch, reason string) error {
 	}
 
 	bt.current = nil
+	for _, p := range priorities {
+		bt.logDroppedEvents(b.Entries[p], "size", len(b.Body), "limit", bt.MaxBody())
+	}
 
 	return nil
 }
@@ -783,16 +808,12 @@ func (bt *Batcher) addLosses(markers ...model.Loss) error {
 
 // lossOf returns the marker of the samples among entries of queue p: their
 // ts range and count; samples without a ts take now. A device event is not a
-// sample: it is not counted, and a lost death is logged with its device. ok
-// is false when entries hold no sample: the protocol wants samples >= 1.
+// sample and is not counted: the caller logs it with logDroppedEvents. ok is
+// false when entries hold no sample: the protocol wants samples >= 1.
 func (bt *Batcher) lossOf(p model.Priority, entries []buffer.Entry, reason string, now time.Time) (model.Loss, bool) {
 	l := model.Loss{Priority: p, Reason: reason}
 	for _, e := range entries {
-		if ev := e.Record.Event; ev != nil {
-			if ev.Kind == model.Death {
-				bt.log.Warn("output: a device death was dropped; the backend will not see it", "priority", p.String(), "device", ev.Device, "reason", reason)
-			}
-
+		if e.Record.Event != nil {
 			continue
 		}
 
@@ -820,6 +841,17 @@ func (bt *Batcher) lossOf(p model.Priority, entries []buffer.Entry, reason strin
 	}
 
 	return l, true
+}
+
+// logDroppedEvents logs an error for every device event among entries, which
+// were dropped; attrs say why. The losses of the protocol count samples only,
+// so this log is the only trace of a dropped event.
+func (bt *Batcher) logDroppedEvents(entries []buffer.Entry, attrs ...any) {
+	for _, e := range entries {
+		if ev := e.Record.Event; ev != nil {
+			bt.log.Error("output: a device event was dropped, without a loss marker; the backend will not see it", append([]any{"kind", ev.Kind.String(), "device", ev.Device}, attrs...)...)
+		}
+	}
 }
 
 func recordTS(r model.Record) time.Time {

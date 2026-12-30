@@ -141,6 +141,7 @@ type harness struct {
 	opts   buffer.Options
 	clk    *clock.Fake // the batcher's clock; the buffer has its own
 	wrap   func(*buffer.Buffer) output.Buffer
+	logs   *lockedBuffer // of the batcher
 
 	buf *buffer.Buffer
 	inf *output.Inflight
@@ -159,7 +160,8 @@ func newHarness(t *testing.T, limits output.BatchLimits) *harness {
 			DiskUsage: func(string) (uint64, uint64, error) { return 100, 100, nil },
 			Logger:    slog.New(slog.DiscardHandler),
 		},
-		clk: clock.NewFake(epoch),
+		clk:  clock.NewFake(epoch),
+		logs: &lockedBuffer{},
 	}
 	t.Cleanup(func() {
 		if h.buf != nil {
@@ -185,7 +187,7 @@ func (h *harness) open() *harness {
 	}
 
 	h.inf = output.NewInflight(h.dir)
-	h.bt, err = output.NewBatcher(src, h.inf, envelope.NewIDGenerator(h.clk), h.clk, h.limits, slog.New(slog.DiscardHandler))
+	h.bt, err = output.NewBatcher(src, h.inf, envelope.NewIDGenerator(h.clk), h.clk, h.limits, slog.New(slog.NewTextHandler(h.logs, nil)))
 	if err != nil {
 		h.t.Fatalf("NewBatcher() = %v", err)
 	}
@@ -618,6 +620,85 @@ func TestLimitBodyRemoved(t *testing.T) {
 	h.append(records...)
 	if b := h.next(); b.Len() != len(records) {
 		t.Fatalf("batch of %d records after the limit was removed, want %d", b.Len(), len(records))
+	}
+}
+
+// largeBirth is the birth of a device of 70 signals, about 5 KB on the wire.
+func largeBirth() model.Record {
+	signals := make([]model.SignalInfo, 70)
+	for i := range signals {
+		signals[i] = model.SignalInfo{Signal: fmt.Sprintf("line.press.zone.temperature-%02d", i), DataType: model.DataTypeNumber, Unit: "C"}
+	}
+
+	return model.EventRecord(model.DeviceEvent{Kind: model.Birth, Device: "press-07", TS: epoch, Signals: signals})
+}
+
+// TestLimitBodyDropsALargeBirthWithAnError: no loss marker counts a device
+// event, so the log is the only trace of one that cannot fit.
+func TestLimitBodyDropsALargeBirthWithAnError(t *testing.T) {
+	const limit = 4096
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	h.bt.LimitBody(limit)
+
+	birth := largeBirth()
+	size := envelopeSize(t, h, birth)
+	if size <= limit {
+		t.Fatalf("the birth takes %d bytes, within the limit", size)
+	}
+	h.append(birth, bulk(0))
+
+	b := h.next()
+	if got, want := bodySamples(t, b.Body), []string{"temp=10"}; !reflect.DeepEqual(got, want) || len(b.Losses) != 0 {
+		t.Fatalf("body samples %v with losses %v, want %v and no marker", got, b.Losses, want)
+	}
+	h.confirm(b)
+	if n := h.buf.Records(); n != 0 {
+		t.Errorf("buffer holds %d records, want 0", n)
+	}
+
+	assertOneError(t, h.logs, "kind=birth", "device=press-07", fmt.Sprintf("size=%d", size), fmt.Sprintf("limit=%d", limit))
+	if warned := h.logs.lines("level=WARN"); len(warned) != 0 {
+		t.Errorf("the drop is logged twice: %v", warned)
+	}
+}
+
+// TestDropLogsEveryDeviceEvent: one error per event of a dropped batch.
+func TestDropLogsEveryDeviceEvent(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	h.append(largeBirth(), death("press-08"), crit(0))
+	b := h.next()
+	if err := h.bt.Drop(b, model.LossRejectedInvalid); err != nil {
+		t.Fatalf("Drop() = %v", err)
+	}
+
+	size := fmt.Sprintf("size=%d", len(b.Body))
+	for _, want := range [][]string{{"kind=birth", "device=press-07"}, {"kind=death", "device=press-08"}} {
+		got := h.logs.lines(want[0])
+		if len(got) != 1 || !containsAll(got[0], "level=ERROR", want[1], size, fmt.Sprintf("limit=%d", 1<<20)) {
+			t.Errorf("want one error with %v and %s:\n%s", want, size, h.logs)
+		}
+	}
+	if n := len(h.logs.lines("level=ERROR")); n != 2 {
+		t.Errorf("%d errors, want one per device event:\n%s", n, h.logs)
+	}
+}
+
+func containsAll(s string, parts ...string) bool {
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// assertOneError checks that logs holds one line at error, with every part.
+func assertOneError(t *testing.T, logs *lockedBuffer, parts ...string) {
+	t.Helper()
+
+	if got := logs.lines("level=ERROR"); len(got) != 1 || !containsAll(got[0], parts...) {
+		t.Errorf("want one error with %v:\n%s", parts, logs)
 	}
 }
 

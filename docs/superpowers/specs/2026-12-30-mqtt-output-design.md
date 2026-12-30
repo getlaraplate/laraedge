@@ -176,7 +176,8 @@ connects with it. The library reports the `DISCONNECT` after the publish has alr
 the sender must wait for the cause of the end of the connection before choosing the outcome.
 
 `Suspend` retries after 5 minutes or on a reload, `Retry` backs off from 1 second to 5 minutes, and a one-record
-`Split` drops that record with a `rejected_invalid` marker: all as for HTTP.
+`Split` drops that record, a sample with a `rejected_invalid` marker and a device event with an error log (section 9):
+all as for HTTP.
 
 **Why `0x10` is not a confirmation.** The bridge subscribes with a persistent session, and the broker counts it as a
 subscriber even while it is down. So `0x10` appears when the bridge never connected, its session expired, or the topic
@@ -208,9 +209,13 @@ These go in the user documentation.
 - **A broker that enforces a size limit without announcing it**, and only closes the connection, keeps the output in
   `backoff`. Lowering `batch.max_body` fixes it, for the batch already sealed too (section 7).
 - **A broker that answers `0x95` without announcing its limit** makes every larger batch split, as a `413` does over HTTP,
-  and a one-record batch still refused is dropped with a marker. `batch.max_body` should be set below that limit.
+  and a one-record batch still refused is dropped. `batch.max_body` should be set below that limit.
+- **A device event too large leaves an error log line only.** The losses of the protocol count samples, so no marker
+  can report a dropped `birth` or `death`. The log line names its kind, device, size and the limit, and `last_error`
+  names it too. A birth cannot be split: the broker's limit must exceed the largest one, about 70 bytes per signal, so
+  the 4 KiB accepted at least (section 6) are too few for a device of 70 signals.
 - **A limit lowered while a batch is in flight.** If the loss markers of that batch alone exceed the new limit, splitting
-  cannot make it fit and its first record is dropped with a marker. The next batches are sealed to the new limit.
+  cannot make it fit and its first record is dropped (a sample with a marker). The next batches are sealed to the new limit.
 
 ## 10. Tests
 

@@ -379,6 +379,28 @@ func TestMQTTLimitLoweredBetweenConnections(t *testing.T) {
 	}
 }
 
+// TestMQTTBirthAboveTheLimitOfTheBroker: the drop of a birth that cannot fit
+// is in the last error, and the samples after it are delivered.
+func TestMQTTBirthAboveTheLimitOfTheBroker(t *testing.T) {
+	const limit = 4096
+	broker := mqtttest.StartScripted(t, mqtttest.Script{Connect: func(int, *packets.Connect) mqtttest.Answer {
+		return mqtttest.Answer{Packet: &packets.Connack{Properties: &packets.Properties{MaximumPacketSize: new(uint32(limit + 10 + len(mqttTopic)))}}}
+	}})
+	r := newMQTTRun(t, broker.Addr(), output.BatchLimits{MaxSamples: 2, MaxBody: 1 << 20})
+	r.h.append(largeBirth(), bulk(0))
+	r.start()
+	r.waitDelivered()
+
+	bodies := broker.Bodies()
+	if len(bodies) != 1 || !slices.Equal(bodySamples(t, bodies[0]), []string{"temp=10"}) {
+		t.Errorf("%d publishes, want one with the sample", len(bodies))
+	}
+	assertOneError(t, r.h.logs, "kind=birth", "device=press-07", "limit=4096")
+	if msg, _ := r.out.LastError(); !containsAll(msg, "birth", "press-07", "4096") {
+		t.Errorf("LastError() = %q, want the dropped birth and the limit", msg)
+	}
+}
+
 func TestNewMQTTValidatesTheConfig(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

@@ -1599,7 +1599,7 @@ When sending a batch:
 | taken (`0x00`) | confirmed; the next batch is sealed |
 | nobody is subscribed to the topic (`0x10`) | `backoff`: the broker threw the message away, so the agent keeps the data and tries again. The bridge has never connected, its session on the broker has expired, or `topic` is not the topic of the source. |
 | not authorized (`0x87`) | `suspended_auth`; the usual cause is the broker's access list (ACL), which does not let this user write to the topic |
-| too large (`0x95`), or the batch was sealed before the limit became smaller | split in two; the first half keeps the `source_seq`. One record that is still too large is dropped with a `rejected_invalid` marker. |
+| too large (`0x95`), or the batch was sealed before the limit became smaller | split in two; the first half keeps the `source_seq`. One record that is still too large is dropped: a sample with a `rejected_invalid` marker, a device `birth` or `death` with an error log only. |
 | quota exceeded (`0x97`) | `backoff` |
 | topic not accepted (`0x90`), payload format not accepted (`0x99`), any other code | `backoff`, with an error log: data is never dropped for a misconfiguration |
 | no answer within 30 seconds, or the connection is lost | `backoff` |
@@ -1615,7 +1615,13 @@ table, and every other reason is `backoff`.
 **The size limit of the broker.** A broker may announce the largest packet it accepts when the agent connects.
 The agent then makes its batches fit: the limit is the smaller of `batch.max_body` and the announced size less 10
 bytes and the length of the topic in bytes. A `WARN` gives the limit at each connection where it is below
-`batch.max_body`. A record that alone is larger than the limit is dropped with a `rejected_invalid` marker.
+`batch.max_body`. A sample that alone is larger than the limit is dropped with a `rejected_invalid` marker.
+
+A device `birth` or `death` that alone is larger than the limit is dropped too, but no loss marker can report it:
+markers count samples only. The agent leaves an `ERROR` in its log, with the kind, the device, the size and the
+limit, and names the device in `last_error`. Laraplate is not told. A `birth` lists every signal of its device and
+cannot be split, so the broker's limit must be larger than the largest `birth`: count about 70 bytes per signal,
+more when the names are long. A device with 70 signals needs more than 5 KB.
 
 **Limits to know before you use it.**
 
@@ -1633,10 +1639,10 @@ bytes and the length of the topic in bytes. A `WARN` gives the limit at each con
 - **A broker that has a size limit, does not announce it and only closes the connection** keeps the output in
   `backoff`. Lower `batch.max_body` below that limit: the batch already waiting is then split too.
 - **A broker that answers "too large" (`0x95`) without announcing its limit** makes every larger batch split, and
-  a single record still refused is dropped with a marker. Mosquitto 2.0 does this with `message_size_limit`. Set
+  a single record still refused is dropped, a device `birth` with an error log only. Mosquitto 2.0 does this with `message_size_limit`. Set
   `batch.max_body` below that limit.
 - **A limit lowered while a batch is waiting.** When the loss markers of that batch alone are larger than the new
-  limit, splitting cannot make it fit, and its first record is dropped with a marker. The next batches fit the
+  limit, splitting cannot make it fit, and its first record is dropped (a sample with a marker). The next batches fit the
   new limit.
 - **A broker may answer "taken" even when nobody is subscribed.** MQTT allows it. The agent then cannot know that
   the data was thrown away.
@@ -1824,7 +1830,7 @@ never buffers.
 |---|---|
 | `ACCEPTED`, `DUPLICATE` | confirmed; the next batch is sealed |
 | `RETRY_AFTER` | `backoff` from 1 second to 5 minutes with jitter, at least the wait the plugin asked for (capped at 5 minutes) |
-| `SPLIT` | split in two; the first half keeps the refused `source_seq`. One record is dropped with a `rejected_invalid` marker. |
+| `SPLIT` | split in two; the first half keeps the refused `source_seq`. One record is dropped: a sample with a `rejected_invalid` marker, a device `birth` or `death` with an error log only. |
 | `REJECT_INVALID` | dropped with a `rejected_invalid` loss marker; the plugin's reason is logged |
 | `SUSPEND_AUTH` | `suspended_auth`: records keep buffering; retried every 5 minutes, at once on `SIGHUP` |
 | no answer within 30 seconds, plugin down or restarting | `backoff` as for `RETRY_AFTER`; the batch stays in the buffer and is resent identical, under the same `message_id`, once the plugin is back |
@@ -1941,7 +1947,7 @@ process values. A signal belongs to one class, so its samples keep their order. 
 and the next `source_seq`), writes it to `inflight`, and sends it until the backend settles it. After a
 temporary error or a restart the identical batch is sent again, so the backend recognises it (over HTTP it
 answers `200 duplicate`) instead of storing it twice. A single record whose envelope alone exceeds `batch.max_body` can never be
-sent: it is dropped with a `rejected_invalid` marker.
+sent: a sample is dropped with a `rejected_invalid` marker, a device `birth` or `death` with an error log only.
 
 These are the answers of `laraplate-http`. Those of a broker are under [MQTT output](#mqtt-output), those of a
 plugin under [Plugin outputs](#plugin-outputs).
@@ -1950,7 +1956,7 @@ plugin under [Plugin outputs](#plugin-outputs).
 |---|---|
 | `202`, `200` duplicate (any `2xx`) | confirmed; the next batch is sealed |
 | `401`, `403` | `suspended_auth`: nothing is sent, records keep buffering; retried every 5 minutes, at once on `SIGHUP` |
-| `413` | split in two; the first half keeps the refused `source_seq`. One record that is still too large is dropped with a `rejected_invalid` marker. |
+| `413` | split in two; the first half keeps the refused `source_seq`. One record that is still too large is dropped: a sample with a `rejected_invalid` marker, a device `birth` or `death` with an error log only. |
 | `422` | dropped with a `rejected_invalid` marker |
 | `429`, `5xx`, network error | `backoff` from 1 second to 5 minutes with jitter, at least `Retry-After` (capped at 5 minutes) |
 | `3xx`, other `4xx` | `backoff` as above, with an error log: data is never dropped for a misconfiguration |
@@ -1971,8 +1977,9 @@ The records of the batch in flight are never counted as lost: the batch carries 
 **Loss markers.** Every dropped sample leaves a loss marker `{priority, from_ts, to_ts, samples, reason}`,
 with `reason` `buffer_full` or `rejected_invalid`, kept in the output's `losses` file. Markers and
 `laraplate_edge_dropped_samples_total` count samples only: a device `birth` or `death` is not a sample, so
-a drop of events alone leaves no marker (the protocol wants `samples` of at least 1), and a lost `death` is
-logged at `WARN` with its device. Markers travel in the
+a drop of events alone leaves no marker (the protocol wants `samples` of at least 1). A `death` lost in a full
+buffer is logged at `WARN` with its device; a `birth` or `death` dropped by the output, because it is too large or
+its batch was refused, is logged at `ERROR` with its kind and device. Markers travel in the
 next batch that has records, in its `losses`, and are gone once that batch is confirmed; the backend
 records each one as a `data_dropped` incident, so a gap is always visible. A `413` split keeps them in
 the first half. A crash between sealing a batch and acknowledging its markers may report them twice:

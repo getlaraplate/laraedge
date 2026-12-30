@@ -66,11 +66,11 @@ const (
 	// of at least RetryAfter, capped at five minutes.
 	Retry
 	// Split: the batch is too large; it is split in two, the first half
-	// keeping its source_seq, or dropped with a rejected_invalid loss
-	// marker when it holds one record.
+	// keeping its source_seq, or dropped when it holds one record: a sample
+	// with a rejected_invalid loss marker, a device event with an error log.
 	Split
 	// Invalid: the destination refused the batch as invalid; it is dropped
-	// with a rejected_invalid loss marker.
+	// with a rejected_invalid loss marker for its samples.
 	Invalid
 	// Suspend: the destination refused the credentials, or they could not
 	// be resolved; sending waits five minutes or ReloadCredentials.
@@ -210,6 +210,8 @@ func NewLoop(cfg LoopConfig) *Loop {
 	}
 
 	l.backoff = newBackoff(draw)
+	// Next, which calls it, runs on the Run goroutine.
+	cfg.Batcher.onEventRejected = l.recordError
 
 	return l
 }
@@ -313,11 +315,17 @@ func (l *Loop) confirm(ctx context.Context, b *Batch, status int) {
 }
 
 // split answers a batch too large: split b in two, or drop a one-record
-// batch, which cannot be split, with a rejected_invalid loss marker.
+// batch, which cannot be split. A sample leaves a rejected_invalid loss
+// marker; a device event leaves none, and the Batcher logs it as an error.
 func (l *Loop) split(ctx context.Context, b *Batch, reason string) {
 	if b.Len() <= 1 {
-		l.log.Warn("output: the destination refused a one-record batch as too large; dropping it with a rejected_invalid loss marker", "output", l.id, "seq", b.Seq)
-		l.drop(ctx, b, reason, "one record dropped as rejected_invalid")
+		trace, done := "with a rejected_invalid loss marker", "one record dropped as rejected_invalid"
+		if b.Len() == 1 && b.Records()[0].Event != nil {
+			trace, done = "without a loss marker, since it is a device event", "one device event dropped, without a loss marker"
+		}
+
+		l.log.Warn("output: the destination refused a one-record batch as too large; dropping it "+trace, "output", l.id, "seq", b.Seq)
+		l.drop(ctx, b, reason, done)
 
 		return
 	}
@@ -336,8 +344,8 @@ func (l *Loop) split(ctx context.Context, b *Batch, reason string) {
 	l.setState(Sending)
 }
 
-// drop drops b with a rejected_invalid loss marker and records reason with
-// what was done.
+// drop drops b, its samples counted in a rejected_invalid loss marker, and
+// records reason with what was done.
 func (l *Loop) drop(ctx context.Context, b *Batch, reason, done string) {
 	if err := l.batcher.Drop(b, model.LossRejectedInvalid); err != nil {
 		l.settleFailures.Add(1)
