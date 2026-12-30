@@ -181,14 +181,14 @@ created_on: 2026-12-30
   - `func pubackOutcome(code byte, topic string) Outcome`, `func disconnectOutcome(code byte) Outcome`; `Status` stays 0.
   - `mqtttest.Options.DenyPublish []string` and `(*Broker).SetPublishDenied(topics ...string)`, used by `OnACLCheck` when `write`.
 
-- [ ] **Step 1: Write the failing sender tests** in `mqtt_sender_test.go`:
+- [x] **Step 1: Write the failing sender tests** in `mqtt_sender_test.go`:
   - `TestMQTTPublishOutcomes`, one row per line of the spec's `PUBACK` table, with whether the connection stays open: `0x00` `Confirmed`, open; `0x10` `Retry`, open, reason containing `no bridge is subscribed`; `0x87` `Suspend`, closed, reason containing the topic; `0x95` `Split`, open; `0x97` `Retry`, open; `0x90`, `0x99`, `0x83` and `0x01` `Retry`, closed, error log; no answer within the limit and a dropped connection `Retry`, closed.
   - `TestMQTTDisconnectWhilePublishing`: the broker answers a PUBLISH with a `DISCONNECT`: `0x87` `Suspend`, `0x95` `Split`, `0x8B` `Retry`, `0x8E` `Retry` with an error log naming the client id. Run each 50 times: the cause reaches the sender on another goroutine.
   - `TestMQTTPublishPacket`: QoS 1, retain off, the configured topic, no property, payload equal to the batch's body.
   - `TestMQTTBodyAtTheLimit`: a body of exactly `MaxBody()` is published, and the packet on the wire is not larger than announced; one byte more is `Split` and nothing is published.
   - `TestMQTTIdleConnectionLost`: the broker drops the idle connection; the next `Send` connects again and is `Confirmed`. When that connection is refused with `0x87`, the outcome is `Suspend`. When it announces a limit below the body, `Split`.
   - `TestMQTTTakenOverWhileIdle`: `DISCONNECT 0x8E` without a publish: one error log with the client id; the next `Send` is `Confirmed`.
-- [ ] **Step 2: Write the failing loop tests** in `mqtt_test.go`, with `mqtttest.Start` and the fake clock:
+- [x] **Step 2: Write the failing loop tests** in `mqtt_test.go`, with `mqtttest.Start` and the fake clock:
   - `TestMQTTDeliversAndConfirms`: three batches arrive in order, bodies identical, the buffer empties, `LastConfirmation` is set.
   - `TestMQTTResendsTheSameBatch`: the broker stops and the output reaches `backoff`; `Restart`, advance the clock; the same `message_id` and body arrive and `OnReconnect` runs once.
   - `TestMQTTDeniedTopicSuspends`: `DenyPublish` gives `suspended_auth` with an empty loss list; `SetPublishDenied()` and `ReloadCredentials` deliver the batch.
@@ -196,10 +196,10 @@ created_on: 2026-12-30
   - `TestMQTTRunStops`: `Run` returns nil while idle, during a connect that gets no answer and during a publish that gets none (scripted broker); each time `WaitClosed` returns and the batch is still in flight after a restart of the harness.
   - `TestMQTTLimitLoweredBetweenConnections` (scripted broker): the first connection has no limit and drops at the publish of four records; the second announces room for two: all four arrive, no loss marker.
   - `TestNewMQTTValidatesTheConfig`: no id, client id, resolver, batcher, broker or topic is an error.
-- [ ] **Step 3: Run** `go test ./internal/output/ -run MQTT`. Expected: FAIL.
-- [ ] **Step 4: Implement.** `Send`: connect again once when the client is done; `Split` when the body exceeds `MaxBody()`; publish under a context of `timeout` whose `AfterFunc` closes the connection, stopped before the context is cancelled. A response decides by its code even when the library returns an error with it. Without a response and with the context still live, wait for the cause of the end of the connection until that same context ends. `Run` defers `close`. The `0x8E` error is logged where the `DISCONNECT` arrives, so also when idle.
-- [ ] **Step 5: Run** `go test -race -count=5 ./internal/output/ ./internal/mqttconn/...`. Expected: PASS.
-- [ ] **Step 6: Commit** `feat(output): publish batches to MQTT and confirm them from the PUBACK`.
+- [x] **Step 3: Run** `go test ./internal/output/ -run MQTT`. Expected: FAIL.
+- [x] **Step 4: Implement.** `Send`: connect again once when the client is done; `Split` when the body exceeds `MaxBody()`; publish under a context of `timeout` whose `AfterFunc` closes the connection, stopped before the context is cancelled. A response decides by its code even when the library returns an error with it. Without a response and with the context still live, wait for the cause of the end of the connection until that same context ends. `Run` defers `close`. The `0x8E` error is logged where the `DISCONNECT` arrives, so also when idle.
+- [x] **Step 5: Run** `go test -race -count=5 ./internal/output/ ./internal/mqttconn/...`. Expected: PASS.
+- [x] **Step 6: Commit** `feat(output): publish batches to MQTT and confirm them from the PUBACK`.
 
 ### Task 6: Running it in the agent
 
