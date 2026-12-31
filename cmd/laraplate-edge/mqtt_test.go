@@ -10,8 +10,8 @@ import (
 
 	"github.com/getlaraplate/laraedge/internal/clock"
 	"github.com/getlaraplate/laraedge/internal/input/mqtt"
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/input/opcua/opcuatest"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 // mqttEnv is a document with one mqtt input "line" against a test broker.

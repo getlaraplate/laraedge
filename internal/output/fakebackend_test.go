@@ -137,7 +137,8 @@ func (be *backend) serve(w http.ResponseWriter, r *http.Request) {
 		be.got <- req
 		<-r.Context().Done()
 
-		return
+		// A return would answer 200, which may still reach the client.
+		panic(http.ErrAbortHandler)
 	}
 
 	w.Header().Set("Date", be.clk.Now().UTC().Format(http.TimeFormat))
@@ -241,7 +242,14 @@ type runner struct {
 	once   sync.Once
 }
 
-func startRun(t *testing.T, out *output.HTTP) *runner {
+// runnable is an output with the accessors every built-in one has.
+type runnable interface {
+	output.Output
+	LastConfirmation() time.Time
+	LastError() (string, time.Time)
+}
+
+func startRun(t *testing.T, out runnable) *runner {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -252,7 +260,9 @@ func startRun(t *testing.T, out *output.HTTP) *runner {
 		defer close(polled)
 		for ctx.Err() == nil {
 			_ = out.State().String()
-			_ = out.ClockOffset()
+			if h, ok := out.(*output.HTTP); ok {
+				_ = h.ClockOffset()
+			}
 			_, _ = out.LastError()
 			_ = out.LastConfirmation()
 			// Hammers the accessors on purpose for the race detector; not a wait.

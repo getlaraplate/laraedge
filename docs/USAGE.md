@@ -5,10 +5,10 @@ outputs, buffer) is described in [CONFIGURATION.md](CONFIGURATION.md). The desig
 `docs/superpowers/specs/2026-10-12-laraplate-edge-agent-design.md`.
 
 What this build provides: the `simulated`, `modbus`, `opcua`, `mqtt`, `file` and `serial` input drivers, the level-1 transforms of points, the
-`laraplate-http` output, plugins (input drivers, processors and outputs served by external processes), the disk
+`laraplate-http` and `laraplate-mqtt` outputs, plugins (input drivers, processors and outputs served by external processes), the disk
 buffer with loss markers, the `file` and `laraplate` configuration providers, the `probe`, `config test`, `browse`,
-`opcua trust` and `plugin hash` commands, the status endpoint, JSON logs and the systemd watchdog. The other real
-drivers, derived signals (CEL), the MQTT output, the OS keystore and packages come with later plans (see "What this build refuses" in CONFIGURATION.md).
+`opcua trust` and `plugin hash` commands, the status endpoint, JSON logs and the systemd watchdog. Derived
+signals (CEL), the OS keystore and packages come with later plans (see "What this build refuses" in CONFIGURATION.md).
 
 ## Build
 
@@ -112,8 +112,9 @@ Secrets never appear as values, in the bootstrap file or in the configuration do
 | `secret://file/PATH` | the content of a file, one trailing newline removed, at most 1 MiB. On Linux and macOS the path is `/PATH` (`secret://file/etc/laraplate-edge/token` reads `/etc/laraplate-edge/token`) and the file must not be readable or writable by group or others (`chmod 600`). On Windows the path is taken as written. |
 | `secret://keystore/NAME` | the OS keystore: **not available in this build**, refused at validation |
 
-The output and provider tokens are resolved when they are used: at the first attempt, after a
-suspension, on `SIGHUP`, and, for the `laraplate` provider, at every poll. What a new resolution can
+The output and provider tokens and the broker passwords are resolved when they are used: at the first attempt, after a
+suspension, on `SIGHUP`, for the `laraplate` provider at every poll, and for an MQTT connection every time it
+connects. What a new resolution can
 see depends on the kind:
 
 - `secret://file/...`: the file is read again each time, so a rotated token needs only a new file
@@ -132,7 +133,8 @@ The status token is resolved once at start; rotating it needs a restart.
   Otherwise every output resolves its token again and leaves `suspended_auth` at once (a
   `secret://file/` token is read again; a `secret://env/` one keeps the value the process started
   with), every plugin output resolves the secrets of its `config` again and configures its plugin
-  instance with them before its next batch, and the `file` provider rereads its document. Every other changed key (`agent_id`, `data_dir`, `status_listen`,
+  instance with them before its next batch, every `laraplate-mqtt` output connects to its broker again with its
+  password and TLS files read again, and the `file` provider rereads its document. Every other changed key (`agent_id`, `data_dir`, `status_listen`,
   `status_token`, `plugins_dir`, `config.*`) is logged at `WARN` and applies at the next restart.
 
 At start the agent creates `data_dir` if needed, applies the last valid configuration it kept (so it
@@ -387,6 +389,10 @@ never use the agent's id: a second client with that id would make the broker dis
 take over its persistent session. So they are safe beside a running agent, and they neither read nor change its
 subscriptions or its `mqtt/topics/<input id>.json`. Neither publishes anything, except the Sparkplug B rebirth
 request of an input with `rebirth: true` (see "Sparkplug B").
+
+This chapter is about reading from a broker. To send the data to Laraplate through one, see
+[MQTT output](CONFIGURATION.md#mqtt-output) and `examples/mqtt-output`. The two commands do not try an output:
+start the agent and look at the output's `state` and `last_error` in `/status`.
 
 ### Reading the points once: `probe`
 
@@ -856,7 +862,8 @@ refuses included, `failed` for a processor a rollback could not start again), `r
 `dropped` and `last_error`. The metrics are `laraplate_edge_processor_up{processor}`,
 `laraplate_edge_processor_refused_total{processor}` and `laraplate_edge_processor_dropped_total{processor}`.
 A plugin output appears among the `outputs` like any other, with its buffer, state and errors, but
-without `clock_offset_seconds` and its metric: a plugin has no clock to compare.
+without `clock_offset_seconds` and its metric: a plugin has no clock to compare. The same holds for a
+`laraplate-mqtt` output.
 
 **`probe` and `browse`.** Both work on a plugin input, by starting the plugin for the length of the
 command (see "Trying transforms" and "Finding the addresses"). `browse` needs the plugin's manifest to
@@ -884,7 +891,7 @@ Read-only HTTP on `status_listen`, `GET` and `HEAD` only.
 |---|---|
 | `/healthz` | `200 ok` while the process serves; never needs the token |
 | `/readyz` | `200 {"ready":true}` once a configuration is applied and every input runs; otherwise `503 {"ready":false,"reason":"..."}` |
-| `/status` | JSON: `agent_id`, `agent_version`, `uptime_seconds`, `config_applied`, `config_version`, `inputs` (`id`, `driver`, `state` `running` or `failed`, `last_error`, `transform_errors`, and for an input that reports its health, such as `modbus` and `opcua`, `connected` and `read_errors`, the counts since the input was last started, restarting from 0 when its configuration changes or a rollback restarts it, always the four kinds `timeout`, `connection`, `exception` and `decode`, at 0 until the first error), `plugins` (`id`, `state` `starting`, `up`, `down` or `failed`, `pid` while it is up, `restarts`, `last_error`), `processors` (`id`, `plugin`, `state` `up`, `down` or `failed`, `refused` and `dropped` since the processor started, `last_error`) and `outputs` (`id`, `type`, `state`, `clock_offset_seconds` except for a `plugin:<id>` output or a failed one, `buffer.critical` and `buffer.bulk` with `records`, `bytes`, `oldest_unconfirmed_age_seconds`, `dropped` by reason, `corrupt_records`, `last_confirmation`, `last_error`, `last_error_at`) |
+| `/status` | JSON: `agent_id`, `agent_version`, `uptime_seconds`, `config_applied`, `config_version`, `inputs` (`id`, `driver`, `state` `running` or `failed`, `last_error`, `transform_errors`, and for an input that reports its health, such as `modbus` and `opcua`, `connected` and `read_errors`, the counts since the input was last started, restarting from 0 when its configuration changes or a rollback restarts it, always the four kinds `timeout`, `connection`, `exception` and `decode`, at 0 until the first error), `plugins` (`id`, `state` `starting`, `up`, `down` or `failed`, `pid` while it is up, `restarts`, `last_error`), `processors` (`id`, `plugin`, `state` `up`, `down` or `failed`, `refused` and `dropped` since the processor started, `last_error`) and `outputs` (`id`, `type`, `state`, `clock_offset_seconds` only for a `laraplate-http` output that has not failed, `buffer.critical` and `buffer.bulk` with `records`, `bytes`, `oldest_unconfirmed_age_seconds`, `dropped` by reason, `corrupt_records`, `last_confirmation`, `last_error`, `last_error_at`) |
 | `/metrics` | Prometheus text format 0.0.4, below |
 
 With `status_token` set, every path but `/healthz` needs `Authorization: Bearer <token>`. The endpoint
@@ -918,9 +925,9 @@ Every name starts with `laraplate_edge_`.
 | `laraplate_edge_corrupt_records_total` | counter | `output` | corrupt records found since the buffer was opened, at the opening or while it runs; each one dropped the rest of its segment |
 | `laraplate_edge_last_confirmation_timestamp_seconds` | gauge | `output` | Unix time of the last confirmed batch, 0 before any |
 | `laraplate_edge_output_state` | gauge | `output`, `state` | 1 for the current state among `sending`, `backoff`, `suspended_auth`, `failed` |
-| `laraplate_edge_clock_offset_seconds` | gauge | `output` | backend clock minus agent clock, from the `Date` header of the last response; not for `plugin:<id>` or failed outputs |
+| `laraplate_edge_clock_offset_seconds` | gauge | `output` | backend clock minus agent clock, from the `Date` header of the last response; only for `laraplate-http` outputs that have not failed (MQTT and plugins carry no server time) |
 | `laraplate_edge_last_error_timestamp_seconds` | gauge | `output` | Unix time of the output's last error, 0 when none; the text is in `/status` |
-| `laraplate_edge_output_settle_failures_total` | counter | `output` | failed attempts to settle a batch: to acknowledge a delivered batch in the buffer, or to save the loss marker or the split of a batch the destination refused (`422`, `413`). The batch stays in flight and is resent after a backoff, so a counter that keeps growing means the output is stuck on that batch; the text is in `/status` `last_error`. Restarts from 0 when the output restarts |
+| `laraplate_edge_output_settle_failures_total` | counter | `output` | failed attempts to settle a batch: to acknowledge a delivered batch in the buffer, or to save the loss marker or the split of a batch the destination refused (`422`, `413`, or "too large" from an MQTT broker). The batch stays in flight and is resent after a backoff, so a counter that keeps growing means the output is stuck on that batch; the text is in `/status` `last_error`. Restarts from 0 when the output restarts |
 
 The plugin series exist only for plugins the applied document uses, the processor series only for its
 processors. The connection and read error series exist only for inputs that report their health (`modbus`, `opcua` and `mqtt`, not `simulated`). The buffer series, the drop counters and the settle failure counter exist only for outputs that run (a `failed` output has no open
@@ -988,11 +995,14 @@ they prove the process is alive, not that every component makes progress.
 
 ## Network
 
-The agent only opens outbound connections to the URLs of its bootstrap and configuration document; it
-sends nothing anywhere else. HTTPS uses the system root certificates and TLS 1.2 or later; certificate
-verification cannot be disabled. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured (loopback
-addresses are never proxied). A custom CA bundle for networks that inspect TLS is not available in this
-build.
+The agent only opens outbound connections to the URLs of its bootstrap and configuration document; it sends
+nothing anywhere else. With a `laraplate-mqtt` output and a local configuration file the agent needs no access
+to Laraplate: on that side it needs only the port of the broker (8883 by default, 1883 for a broker on the same
+machine). HTTPS uses the system root certificates and TLS 1.2 or later; certificate verification cannot be
+disabled. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured (loopback addresses are never proxied). They
+have no effect on MQTT: the `laraplate-mqtt` output ignores every proxy variable, but an `mqtt` input goes
+through the proxy named by `all_proxy`, except for the hosts in `no_proxy`. A custom CA bundle for networks that
+inspect TLS is not available for HTTPS in this build; the MQTT connections have `tls.ca_file`.
 
 ## Troubleshooting
 
@@ -1004,12 +1014,22 @@ is documented in `laraplate/Modules/MES/docs/MACHINE_CONNECTIVITY.md`.
 | output `suspended_auth`, `last_error` `HTTP 401: token refused` | the token is missing, invalid, expired or revoked | issue a new token on the service account's user page and update the secret: with `secret://file/`, write the new token and send `SIGHUP`; with `secret://env/`, set the new value in the service environment and restart the agent. The agent keeps buffering and tries again every 5 minutes on its own. |
 | output `suspended_auth`, `last_error` `HTTP 403: token refused` | the backend API is off (Core `expose_api`), the account or token lacks the permission (role `mes-machine-agent`), the address is outside the token's `allowed_cidrs`, the account is linked to no source, the source is inactive, or it is not an HTTP `canonical` source | fix it in Laraplate, then `SIGHUP` or wait for the next 5-minute retry. Nothing is lost while suspended, until the buffer is full. |
 | output `suspended_auth`, `last_error` `token unavailable: ...` | the secret reference does not resolve (variable unset or empty, file missing or readable by others) | a `secret://file/` token: fix the file, then `SIGHUP`. A `secret://env/` token: the variable must be set in the environment the agent starts with; set it and restart the agent (a `SIGHUP` cannot see it). |
-| `WARN` "the backend refused the batch as too large; split" | `413`: the batch exceeds the backend's `mes.machine.max_samples` or `mes.machine.max_body_kb` | nothing: the agent splits the batch and the first half keeps its `source_seq`. Lower `batch.max_samples` or `batch.max_body` if it happens often. A single record that is still too large is dropped with a `rejected_invalid` loss marker. |
-| `WARN` "the backend refused the batch as invalid; dropping it ..." | `422`: the envelope failed the backend's validation; the field paths are logged | a defect to report with the log line. The batch is dropped with a `rejected_invalid` loss marker, so the backend records the gap. `--log-level debug` logs the backend's answer. |
+| `WARN` "the destination refused the batch as too large; split" | over HTTP `413`: the batch exceeds the backend's `mes.machine.max_samples` or `mes.machine.max_body_kb`. Over MQTT the batch exceeds the size limit of the broker | nothing: the agent splits the batch and the first half keeps its `source_seq`. Lower `batch.max_samples` or `batch.max_body` if it happens often. A single record that is still too large is dropped: a sample with a `rejected_invalid` loss marker, a device `birth` or `death` with an `ERROR` in the log only. |
+| `WARN` "the destination refused the batch as invalid; dropping it ..." | `422`: the envelope failed the backend's validation; the field paths are logged | a defect to report with the log line. The batch is dropped with a `rejected_invalid` loss marker, so the backend records the gap. `--log-level debug` logs the backend's answer. |
 | output `backoff`, `last_error` `HTTP 429` | rate limited (`mes.machine.rate_limit_per_minute`, 600 a minute per service account) | nothing, or raise the limit or `batch.max_samples`: the agent backs off, honouring `Retry-After` |
 | output `backoff`, `last_error` `HTTP 5xx` or `network error: ...` | the backend or the network is down | nothing: backoff from 1 second to 5 minutes with jitter, the batch is resent identical, the buffer holds the data |
-| `ERROR` "unexpected backend response; check the output url ..." | a `3xx` or another `4xx`, often a wrong `url` or a proxy page | fix `url`; the agent retries with backoff and never drops data for it |
+| `ERROR` "unexpected destination response; check the output url ..." | a `3xx` or another `4xx`, often a wrong `url` or a proxy page | fix `url`; the agent retries with backoff and never drops data for it |
 | `WARN` "the agent clock differs from the backend's; check NTP" | offset above 2 seconds | fix NTP on the gateway; `laraplate_edge_clock_offset_seconds` shows the offset |
+| a `laraplate-mqtt` output `backoff`, `last_error` `PUBACK 0x10: no bridge is subscribed to the topic ...`, `WARN` "the broker did not take the batch; backing off" | the broker has nobody to give the message to, so it threw it away. The bridge has never connected to this broker, its session there has expired, or the topic is not the one of the source | start `php artisan mes:machine-bridge` on the Laraplate side and check that it uses the same broker. Compare `config.topic` with the topic of the source in Laraplate, letter by letter. Nothing is lost meanwhile, until the buffer is full: the agent sends the same batch again on its own. |
+| a `laraplate-mqtt` output `suspended_auth`, `last_error` `PUBACK 0x87: the broker does not authorize publishing on the topic ...` (or `DISCONNECT 0x87: ...`) | the connection works, but the broker's access list (ACL) does not let this user write to the topic | allow the user to write to the topic on the broker, or correct `config.topic`. Then `SIGHUP`, or wait for the next 5-minute retry. Records keep buffering. |
+| a `laraplate-mqtt` output `suspended_auth`, `last_error` `CONNACK 0x86: the broker refused the user name or password` (or `CONNACK 0x87`, `0x8A`, `0x8C`) | the broker refuses the credentials (`0x86`), does not authorize the client (`0x87`), has banned it (`0x8A`), or wants another authentication method (`0x8C`) | correct the user or the password. A `secret://file/` password: write the new value, then `SIGHUP`. A `secret://env/` password: set it in the service environment and restart the agent. For the other codes look at the broker's log and rules. |
+| a `laraplate-mqtt` output `suspended_auth`, `last_error` `password unavailable: ...` or `config.tls...: cannot be ...` | the secret reference of the password does not resolve, or a file of `config.tls` is missing, not readable by the agent's user or not valid PEM. The broker was not contacted | fix the secret as for an output token, or the file named in the message, then `SIGHUP` |
+| a `laraplate-mqtt` output `backoff`, `last_error` `the certificate of the broker cannot be verified; ...` | the certificate of the broker is not signed by a CA the agent trusts, has expired, or does not name the host of `config.broker` | set `config.tls.ca_file` to the CA that signed it. When the certificate names another host, use that name in `config.broker`, or set `config.tls.server_name`. Check the dates of the certificate and the clock of the gateway. The check cannot be turned off. |
+| a `laraplate-mqtt` output `backoff`, `last_error` with `the broker may not support MQTT 5` | the broker refused the protocol version, or closed the connection without an answer. With a client certificate, `last_error` adds that the broker may have refused it | check that the broker speaks MQTT 5 (Mosquitto 1.6 or later) and that it is enabled on that listener. Check that the port is the one of the broker's MQTT listener. With `config.tls.cert_file`, check that the broker trusts the CA of that certificate. The broker's log says why it closed the connection. |
+| `ERROR` "another client took over the session; the client id must be unique on the broker" with `client_id`, sometimes `last_error` `DISCONNECT 0x8E: ...` | another client connected to the broker with the client id of this output: a cloned agent with the same `agent_id`, or an explicit `client_id` used twice. The two disconnect each other. The output connects again and loses nothing, but the error comes back | give each agent its own `agent_id`, or each output its own `config.client_id` |
+| a `laraplate-mqtt` output `backoff`, `last_error` `network error: ...`, `no answer from the broker within the time limit` or `no PUBACK from the broker within the time limit` | the broker is down, or the network or a firewall is in the way. When only the batches fail, the broker may close the connection because they are too large (`last_error` `the connection ended before the PUBACK: ...`) | nothing if it is an outage: the same batch is sent again. Otherwise check the host and port from the gateway, and that the port is a TLS one for `mqtts://`. If small batches pass and large ones do not, lower `batch.max_body` below the broker's limit. |
+| `WARN` "the broker accepts smaller packets than batch.max_body; batches are limited to fit" with `limit` | the broker announced a size limit below `batch.max_body` | nothing, if the limit is larger than the largest device `birth` (about 70 bytes per signal, more with long names): the agent makes smaller batches. A single sample above the limit is dropped with a `rejected_invalid` loss marker. A `birth` above it is dropped with an `ERROR` in the log only: raise the broker's limit. |
+| a `laraplate-mqtt` output `sending`, its confirmations recent, but no data in Laraplate | the broker took the messages. The bridge is down, or Laraplate refused them | check that the bridge runs, and look for `bridge_down` and `message_failed` incidents in Laraplate. Start the bridge soon: the broker keeps only a limited number of messages for it (CONFIGURATION.md, "MQTT output"). |
 | `WARN` "the backend refused the agent token or its permissions" (provider) | `401`/`403` on the configuration route | as for the output; the provider tries again at the next poll |
 | `INFO` "the backend has no active configuration for this agent" | `404`: nothing published for the source | publish a configuration on the source page in Laraplate |
 | `/status` `connected` false for a `modbus` input, `read_errors` `connection` or `timeout` growing, devices reported dead after `death_tolerance` | the agent cannot reach the device or gets no answer (after timeouts alone, `connected` turns false only once no unit of the input has answered for `death_tolerance`) | check from the gateway: the `host` and `port` (the device may use another port than 502), the cable and the firewall between the two, that no other master holds a device that accepts one TCP client (many PLCs do), and the `unit_id`; for a serial-to-Ethernet gateway, its serial settings and the `unit_id` of the device behind it. Try `probe` for the exact failure. The agent reconnects on its own with backoff up to 1 minute and reports the devices born again at the first successful read. |
@@ -1097,7 +1117,8 @@ is documented in `laraplate/Modules/MES/docs/MACHINE_CONNECTIVITY.md`.
 | `WARN` "supervisor: an abandoned start of the input has not returned; starting the input again anyway" | an input's start did not finish within the start timeout (30 seconds), and the next start of the same id (a rollback restoring it, or a later document) waited one more start timeout for the abandoned start to return and close its connection; it did not | the driver's start hangs: report it with the log. The input is started anyway, and later starts of it no longer wait for that start (`still_running` counts the starts left running); a driver holding an exclusive resource (a serial port) may then fail to open it: after a rollback the input is then `failed` until a new document is applied, and a new document is rolled back |
 | start fails with `data_dir ... has format N, newer than this agent supports` | the data directory was written by a newer agent | run the newer agent; an older one never rewrites a newer layout |
 | `ERROR` "buffer: corrupt record inside a segment, dropped the rest of the segment" (or "... inside an evicted segment ..."), `corrupt_records` grows | a record of the output buffer failed its checksum or could not be read back: a disk fault, bit rot, a file changed by hand. It is found at start or while the agent runs. | nothing for the agent: it drops the rest of that segment (at most 16 MiB of that queue), counts it and keeps sending; the log line names the queue, the segment and the offset, never a value. The gap has no loss marker (the protocol has no reason for it), so the backend does not see it: check the disk (kernel log, SMART, file system). |
-| `WARN` "a device death was dropped; the backend will not see it" | a `death` was lost with a full buffer or a refused batch; a `birth` or `death` is not a sample, so no loss marker counts it | nothing: the next `death` or `birth` of the device sets its state again. Look at the drop that caused it. |
+| `ERROR` "a device event was dropped, without a loss marker; the backend will not see it" with `kind`, `device`, `size` and `limit` | a `birth` or `death` was dropped by the output. With a `size` above the `limit` its message is larger than `batch.max_body`, or than the size limit the broker announced. Otherwise the destination refused the batch that carried it (the log line beside this one says why). With `reason` `buffer_full` instead of a size, the full buffer had dropped it | a `birth` that is too large is dropped again at every start and reconnection: raise the size limit of the broker above it (about 70 bytes per signal, more with long names) or `batch.max_body`, or split the device into smaller ones. A lost `birth` or `death` is not repeated by itself: the next one of the device sets its state again. |
+| `WARN` "a device death was dropped; the backend will not see it" | a `death` was lost with a full buffer; a `birth` or `death` is not a sample, so no loss marker counts it | nothing: the next `death` or `birth` of the device sets its state again. Look at the drop that caused it. |
 | `WARN` "transform: runtime error, the sample is sent bad", `transform_errors` grows | a step of the logged device, signal and `step` cannot compute a sample; `error` says why: `no mapping for the value` (`map`), `no match` or `capture cannot be converted` (`regex_extract`), `invalid BCD digit` or `negative value is not BCD` (`bcd`), `result is not finite` (`scale`, `offset`), `count cannot be saved` (`edge_counter`) | the samples go on, sent `bad`. Record what the machine sends with `probe --record`, fix the chain (a missing `map` key or a `default`, the pattern) and check it with `config test` before publishing it. |
 | `ERROR` "transform: the state file cannot be read and was renamed aside; edge counters start from 0" | `inputs/{id}/transform-state.json` was truncated, corrupt or of another version | nothing for the agent: the input runs, its `edge_counter` counts restart from 0 (the backend reads a counter reset). Keep the `transform-state.json.corrupt-<unix seconds>` file named in the log for the report and check the disk. |
 | `ERROR` "transform: the state file cannot be written; dropped counters stay in it until the next count" | the state file could not be rewritten at start without the counts no chain uses any more | check the permissions and the free space of `data_dir/inputs/{id}`; the next count writes the file again. Until then, a restart with the old chain back could resume its old count. |

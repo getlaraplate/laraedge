@@ -5,6 +5,7 @@ go 1.27
 toolchain go1.27.2
 
 require (
+	github.com/eclipse/paho.golang v0.24.0
 	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/getlaraplate/laraedge-sdk v0.1.2
 	github.com/gopcua/opcua v0.9.1

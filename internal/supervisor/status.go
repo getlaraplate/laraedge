@@ -110,7 +110,7 @@ type OutputStatus struct {
 	// only when HasClockOffset is set.
 	ClockOffset time.Duration
 	// HasClockOffset is whether the output estimates the backend clock
-	// (the HTTP output does; a plugin output or a failed one does not).
+	// (the HTTP output does; an MQTT, a plugin or a failed one does not).
 	HasClockOffset bool
 	// LastConfirmation is when a batch was last confirmed, zero before any.
 	LastConfirmation time.Time

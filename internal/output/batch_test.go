@@ -141,6 +141,7 @@ type harness struct {
 	opts   buffer.Options
 	clk    *clock.Fake // the batcher's clock; the buffer has its own
 	wrap   func(*buffer.Buffer) output.Buffer
+	logs   *lockedBuffer // of the batcher
 
 	buf *buffer.Buffer
 	inf *output.Inflight
@@ -159,7 +160,8 @@ func newHarness(t *testing.T, limits output.BatchLimits) *harness {
 			DiskUsage: func(string) (uint64, uint64, error) { return 100, 100, nil },
 			Logger:    slog.New(slog.DiscardHandler),
 		},
-		clk: clock.NewFake(epoch),
+		clk:  clock.NewFake(epoch),
+		logs: &lockedBuffer{},
 	}
 	t.Cleanup(func() {
 		if h.buf != nil {
@@ -185,7 +187,7 @@ func (h *harness) open() *harness {
 	}
 
 	h.inf = output.NewInflight(h.dir)
-	h.bt, err = output.NewBatcher(src, h.inf, envelope.NewIDGenerator(h.clk), h.clk, h.limits, slog.New(slog.DiscardHandler))
+	h.bt, err = output.NewBatcher(src, h.inf, envelope.NewIDGenerator(h.clk), h.clk, h.limits, slog.New(slog.NewTextHandler(h.logs, nil)))
 	if err != nil {
 		h.t.Fatalf("NewBatcher() = %v", err)
 	}
@@ -493,6 +495,213 @@ func TestNextFitsMaxBody(t *testing.T) {
 	second := h.next()
 	if got, want := bodySamples(t, second.Body), []string{"temp=14", "temp=15"}; !reflect.DeepEqual(got, want) || second.Seq != 1 {
 		t.Fatalf("second batch seq %d samples %v, want seq 1 samples %v", second.Seq, got, want)
+	}
+}
+
+func TestLimitBodyShapesTheNextBatches(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	records := []model.Record{bulk(0), bulk(1), bulk(2), bulk(3), bulk(4), bulk(5)}
+	limit := envelopeSize(t, h, records[:3]...)
+	h.append(records...)
+
+	if !h.bt.LimitBody(limit) || h.bt.MaxBody() != limit {
+		t.Fatalf("LimitBody(%d) did not lower the limit: MaxBody() = %d", limit, h.bt.MaxBody())
+	}
+
+	var got []string
+	for len(got) < len(records) {
+		b := h.next()
+		if len(b.Body) > limit || len(b.Losses) != 0 {
+			t.Fatalf("batch of %d bytes with losses %v; want at most %d bytes and no marker", len(b.Body), b.Losses, limit)
+		}
+
+		got = append(got, bodySamples(t, b.Body)...)
+		h.confirm(b)
+	}
+
+	if want := []string{"temp=10", "temp=11", "temp=12", "temp=13", "temp=14", "temp=15"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("delivered %v, want %v", got, want)
+	}
+
+	if losses := h.buf.PendingLosses(); len(losses) != 0 {
+		t.Fatalf("PendingLosses() = %v, want none", losses)
+	}
+}
+
+func TestLimitBodyWithManyLossMarkers(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	markers := make([]model.Loss, 200)
+	for i := range markers {
+		markers[i] = bufferFull(model.Bulk, i, i, 1)
+		if err := h.buf.AddLoss(markers[i]); err != nil {
+			t.Fatalf("AddLoss() = %v", err)
+		}
+	}
+
+	withMarkers, err := envelope.Build("00000000-0000-7000-8000-000000000000", 0, h.clk.Now(), []model.Record{bulk(0)}, markers[:20])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	limit := len(withMarkers)
+	h.bt.LimitBody(limit)
+
+	var want, got []string
+	var delivered []model.Loss
+	appendNext := func() {
+		h.append(bulk(len(want)))
+		want = append(want, fmt.Sprintf("temp=%d", len(want)+10))
+	}
+	for range 4 {
+		appendNext()
+	}
+
+	for h.buf.Records() > 0 || len(h.buf.PendingLosses()) > 0 {
+		// Markers travel only with records: feed one when they outlast them.
+		if h.buf.Records() == 0 {
+			// A guard against a loop that makes no progress. Halving leaves
+			// at least about 10 markers in a batch, so some 25 records take
+			// them all; from the 91st on the values have three digits.
+			if len(want) == 90 {
+				t.Fatalf("%d markers still pending after %d records", len(h.buf.PendingLosses()), len(want))
+			}
+
+			appendNext()
+		}
+
+		b := h.next()
+		if len(b.Body) > limit {
+			t.Fatalf("batch of %d bytes, want at most %d", len(b.Body), limit)
+		}
+
+		got = append(got, bodySamples(t, b.Body)...)
+		delivered = append(delivered, b.Losses...)
+		h.confirm(b)
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("delivered records %v, want %v", got, want)
+	}
+
+	if !sameLosses(delivered, markers) {
+		t.Fatalf("delivered %d markers %v, want the %d added, once each and in order", len(delivered), delivered, len(markers))
+	}
+}
+
+func TestLimitBodyLeavesTheBatchInFlight(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	h.append(bulk(0), bulk(1), bulk(2))
+	sealed := h.next()
+	body := bytes.Clone(sealed.Body)
+
+	h.bt.LimitBody(envelopeSize(t, h, bulk(0)))
+
+	again := h.next()
+	if again != sealed || !bytes.Equal(again.Body, body) || again.Len() != 3 {
+		t.Fatalf("Next() after LimitBody = %d records, %d bytes; want the sealed batch unchanged", again.Len(), len(again.Body))
+	}
+}
+
+func TestLimitBodyRemoved(t *testing.T) {
+	const configured = 1 << 20
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: configured}).open()
+
+	for _, n := range []int{configured, configured + 1} {
+		if h.bt.LimitBody(n) || h.bt.MaxBody() != configured {
+			t.Fatalf("LimitBody(%d): MaxBody() = %d, want the configured %d and false", n, h.bt.MaxBody(), configured)
+		}
+	}
+
+	records := []model.Record{bulk(0), bulk(1), bulk(2)}
+	for _, n := range []int{0, -1} {
+		h.bt.LimitBody(envelopeSize(t, h, records[0]))
+		if h.bt.LimitBody(n) || h.bt.MaxBody() != configured {
+			t.Fatalf("LimitBody(%d): MaxBody() = %d, want the configured %d and false", n, h.bt.MaxBody(), configured)
+		}
+	}
+
+	h.append(records...)
+	if b := h.next(); b.Len() != len(records) {
+		t.Fatalf("batch of %d records after the limit was removed, want %d", b.Len(), len(records))
+	}
+}
+
+// largeBirth is the birth of a device of 70 signals, about 5 KB on the wire.
+func largeBirth() model.Record {
+	signals := make([]model.SignalInfo, 70)
+	for i := range signals {
+		signals[i] = model.SignalInfo{Signal: fmt.Sprintf("line.press.zone.temperature-%02d", i), DataType: model.DataTypeNumber, Unit: "C"}
+	}
+
+	return model.EventRecord(model.DeviceEvent{Kind: model.Birth, Device: "press-07", TS: epoch, Signals: signals})
+}
+
+// TestLimitBodyDropsALargeBirthWithAnError: no loss marker counts a device
+// event, so the log is the only trace of one that cannot fit.
+func TestLimitBodyDropsALargeBirthWithAnError(t *testing.T) {
+	const limit = 4096
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	h.bt.LimitBody(limit)
+
+	birth := largeBirth()
+	size := envelopeSize(t, h, birth)
+	if size <= limit {
+		t.Fatalf("the birth takes %d bytes, within the limit", size)
+	}
+	h.append(birth, bulk(0))
+
+	b := h.next()
+	if got, want := bodySamples(t, b.Body), []string{"temp=10"}; !reflect.DeepEqual(got, want) || len(b.Losses) != 0 {
+		t.Fatalf("body samples %v with losses %v, want %v and no marker", got, b.Losses, want)
+	}
+	h.confirm(b)
+	if n := h.buf.Records(); n != 0 {
+		t.Errorf("buffer holds %d records, want 0", n)
+	}
+
+	assertOneError(t, h.logs, "kind=birth", "device=press-07", fmt.Sprintf("size=%d", size), fmt.Sprintf("limit=%d", limit))
+	if warned := h.logs.lines("level=WARN"); len(warned) != 0 {
+		t.Errorf("the drop is logged twice: %v", warned)
+	}
+}
+
+// TestDropLogsEveryDeviceEvent: one error per event of a dropped batch.
+func TestDropLogsEveryDeviceEvent(t *testing.T) {
+	h := newHarness(t, output.BatchLimits{MaxSamples: 10, MaxBody: 1 << 20}).open()
+	h.append(largeBirth(), death("press-08"), crit(0))
+	b := h.next()
+	if err := h.bt.Drop(b, model.LossRejectedInvalid); err != nil {
+		t.Fatalf("Drop() = %v", err)
+	}
+
+	size := fmt.Sprintf("size=%d", len(b.Body))
+	for _, want := range [][]string{{"kind=birth", "device=press-07"}, {"kind=death", "device=press-08"}} {
+		got := h.logs.lines(want[0])
+		if len(got) != 1 || !containsAll(got[0], "level=ERROR", want[1], size, fmt.Sprintf("limit=%d", 1<<20)) {
+			t.Errorf("want one error with %v and %s:\n%s", want, size, h.logs)
+		}
+	}
+	if n := len(h.logs.lines("level=ERROR")); n != 2 {
+		t.Errorf("%d errors, want one per device event:\n%s", n, h.logs)
+	}
+}
+
+func containsAll(s string, parts ...string) bool {
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// assertOneError checks that logs holds one line at error, with every part.
+func assertOneError(t *testing.T, logs *lockedBuffer, parts ...string) {
+	t.Helper()
+
+	if got := logs.lines("level=ERROR"); len(got) != 1 || !containsAll(got[0], parts...) {
+		t.Errorf("want one error with %v:\n%s", parts, logs)
 	}
 }
 

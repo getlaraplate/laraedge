@@ -43,6 +43,9 @@ const (
 	DriverSerial = "serial"
 	// OutputLaraplateHTTP is the HTTP output to the Laraplate ingest route.
 	OutputLaraplateHTTP = "laraplate-http"
+	// OutputLaraplateMQTT is the MQTT output to a broker the Laraplate
+	// backend subscribes to.
+	OutputLaraplateMQTT = "laraplate-mqtt"
 )
 
 // Read modes of a point.
@@ -230,8 +233,8 @@ type Output struct {
 	Batch Batch
 	// Buffer bounds the output's disk buffer.
 	Buffer Buffer
-	// Config holds the plugin settings as canonical JSON, for plugin:<id>
-	// types only; nil when absent.
+	// Config holds the settings of a laraplate-mqtt or plugin:<id> output as
+	// canonical JSON; nil when absent.
 	Config json.RawMessage
 	// Raw is the output as compact canonical JSON, defaults applied.
 	Raw json.RawMessage

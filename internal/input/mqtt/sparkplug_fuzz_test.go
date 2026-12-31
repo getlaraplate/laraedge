@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 func FuzzDecodePayload(f *testing.F) {

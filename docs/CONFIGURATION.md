@@ -21,7 +21,8 @@ laraplate-edge config validate config.yaml
   a schema cannot express (unique ids, durations and sizes in range, the URL rule), then what this build
   provides, with the type check of every transform chain (see "Transforms"). Every problem is reported
   with its path (`outputs.0.batch.max_samples: must be at most 5000`), never with its value.
-- An unknown key is an error everywhere but inside `connection` and `config`.
+- An unknown key is an error everywhere. Inside `connection` and `config` the driver, the output or the plugin
+  decides which keys it knows.
 - Durations are positive, written as `500ms`, `2s`, `1m`, `1h30m`. Sizes are positive, written as
   `512KiB`, `16MiB`, `1GiB` (or `B`).
 - Ids (`inputs[].id`, `outputs[].id`, `plugins[].id`, `processors[].id`) match `^[a-z0-9][a-z0-9._-]{0,63}$` and are
@@ -642,7 +643,7 @@ id of the first, it disconnects the first, and two clients sharing an id take ea
 endlessly. The default id contains the agent id and the input id, so it is unique as long as every agent has its
 own `agent_id`. Every apply refuses two `mqtt` inputs of the document that would connect to the same broker
 with the same client id (two equal explicit `client_id`s, or an explicit one equal to another input's default),
-with a message naming both inputs. `config validate` refuses equal explicit ids too, but it has no bootstrap and
+with a message naming both inputs. The `laraplate-mqtt` outputs are part of the same check. `config validate` refuses equal explicit ids too, but it has no bootstrap and
 so no agent id: an explicit id equal to another input's default id passes it and is refused at the apply. Across agents (an explicit `client_id` reused on another agent, or a
 cloned machine running with the same `agent_id`) nothing can be checked in advance: when three connections in
 a row drop less than 5 seconds after they were made, the input logs one warning that another client may be
@@ -1497,13 +1498,13 @@ written atomically (directory mode `0700`, file `0600`) on every count:
 | Key | Required | Default | Meaning |
 |---|---|---|---|
 | `id` | yes | | output id, also its buffer directory `data_dir/outputs/{id}` |
-| `type` | yes | | `laraplate-http` or `plugin:<id>` (an output served by a plugin, see [Plugin outputs](#plugin-outputs)) in this build. The schema also knows `laraplate-mqtt`, which this build refuses. |
-| `url` | with `laraplate-http` | | Laraplate base URL: `https`, or `http` only for a loopback host; no user or password. The agent posts to `{url}/api/v1/insert/mes/machine-messages`; a query or fragment is ignored. |
-| `token` | with `laraplate-http` | | `secret://` reference to the token of the source's service account |
-| `config` | no, `plugin:<id>` only | | the plugin's settings, an object the schema does not interpret (see the secret rule below); refused on any other type |
+| `type` | yes | | `laraplate-http`, `laraplate-mqtt` (through an MQTT broker, see [MQTT output](#mqtt-output)) or `plugin:<id>` (an output served by a plugin, see [Plugin outputs](#plugin-outputs)) |
+| `url` | with `laraplate-http` | | Laraplate base URL: `https`, or `http` only for a loopback host; no user or password. The agent posts to `{url}/api/v1/insert/mes/machine-messages`; a query or fragment is ignored. Refused on any other type. |
+| `token` | with `laraplate-http` | | `secret://` reference to the token of the source's service account. Refused on any other type. |
+| `config` | with `laraplate-mqtt`; optional with `plugin:<id>` | | an object: the settings of the [MQTT output](#mqtt-output), or the plugin's settings, which the schema does not interpret (see the secret rule below). Refused with `laraplate-http`. |
 | `route.include` | no | `["*"]` | patterns matched against `device/signal` (Go `path.Match`: `*`, `?`, `[...]`). `*` alone matches everything; a pattern without `/` means `<pattern>/*`. A device's `birth` and `death` go to every output routing at least one of its signals, and the `birth` lists only those. |
-| `batch.max_samples` | no | `1000` | records per batch, 1 to 5000 (the backend default of `mes.machine.max_samples`) |
-| `batch.max_body` | no | `1024KiB` | bytes per request body, at most `1024KiB` (`mes.machine.max_body_kb`) |
+| `batch.max_samples` | no | `1000` | records per batch, 1 to 5000 (the backend default of `mes.machine.max_samples`). Over MQTT the backend does not check it. |
+| `batch.max_body` | no | `1024KiB` | bytes per message body, at most `1024KiB` (`mes.machine.max_body_kb`). Over MQTT the backend does not check it, but the broker may have a lower limit. |
 | `batch.max_wait` | no | `2s` | how long a batch waits to fill, from the moment its first record entered the buffer |
 | `buffer.max_size` | no | `1GiB` | bytes both queues of the output may use on disk, at least `32MiB` (two segments of 16 MiB) |
 | `buffer.min_free_percent` | no | `5` | share of the disk kept free, above 0 and at most 50 |
@@ -1511,13 +1512,155 @@ written atomically (directory mode `0700`, file `0600`) on every count:
 
 An installation that raises the backend limits raises the agent's caps in a later change.
 
+### MQTT output
+
+An output with `type: laraplate-mqtt` sends the same `laraplate-machine/1` messages as `laraplate-http`, but
+publishes them to an MQTT broker. Laraplate reads them there with its bridge, the command
+`php artisan mes:machine-bridge`. Use it where the agent can reach a broker but not Laraplate over HTTPS. The
+broker must speak MQTT 5 (Mosquitto 1.6 or later, EMQX and HiveMQ do). `examples/mqtt-output` is a complete
+document.
+
+In Laraplate the agent needs a machine source with transport `mqtt` and normalizer `canonical`. On the broker it
+needs a user that may write to the topic of that source. Laraplate's `MACHINE_CONNECTIVITY.md`, "Broker setup",
+has an example for Mosquitto.
+
+```yaml
+outputs:
+  - id: laraplate
+    type: laraplate-mqtt
+    config:
+      broker: mqtts://broker.plant.example:8883
+      topic: laraplate/laraplate-machine/1/gw-1
+      auth: {user: agent-gw-1, password: secret://env/BROKER_PASSWORD}
+      tls: {ca_file: /etc/laraplate-edge/plant-ca.crt}
+```
+
+**Settings.** They go in `config`, which is required. `url` and `token` are refused (`outputs.0.url: is not
+allowed`). `route`, `batch` and `buffer` work as for every output.
+
+| Key of `config` | Default | Meaning |
+|---|---|---|
+| `broker` | | required: `mqtts://<host>[:<port>]` (port 8883), or `mqtt://<host>[:<port>]` (port 1883) only when the host is this machine (a loopback host such as `127.0.0.1` or `localhost`). No user name, path or query in it. |
+| `topic` | | required: the topic of the source in Laraplate, `{prefix}/laraplate-machine/1/{source_code}` (the prefix is `laraplate` unless Laraplate changes it), or the source's own `mqtt_topic`. From 1 to 65535 bytes, without `+`, `#` or a NUL character, and not starting with `$`. |
+| `client_id` | `laraplate-edge-<agent_id>-OUT-<output_id>` | the MQTT client id, not empty. It must be unique on the broker (see "Client id" below). |
+| `auth` | `anonymous` | `anonymous`, or `{user, password}`, both required, with `password` a `secret://` reference |
+| `tls` | the system CA pool | `{ca_file, cert_file, key_file, server_name}`, all optional. `ca_file` is the PEM file of the CA that signed the broker's certificate; `cert_file` and `key_file` are the client certificate and its key, always together; `server_name` is the name to look for in the broker's certificate, by default the host of `broker`. Refused with `mqtt://`. |
+
+An unknown key is refused with its path (`outputs.0.config.<key>: unknown field`), and no message repeats a
+value. Give the `tls` files as absolute paths: a relative one is read against the agent's working directory, not
+the document's. TLS is 1.2 or later and there is no option to skip the certificate check.
+
+These values are fixed:
+
+| What | Value |
+|---|---|
+| Delivery | QoS 1, not retained, no expiry, one batch at a time |
+| Session | clean start, nothing kept on the broker for the agent |
+| Keep alive | 30 seconds, unless the broker asks for another value |
+| Time limit to connect, TLS and the broker's answer included | 30 seconds |
+| Time limit for a batch, the broker's answer included | 30 seconds |
+
+**Connection.** The output connects as soon as it runs and keeps the connection open between batches. If the
+connection drops while there is nothing to send, the next batch opens a new one at once. A broker that cannot be
+reached never blocks the apply of a document: the output starts in `backoff`. The same holds for a TLS file that
+cannot be read or a password that does not resolve: the output starts in `suspended_auth`. The password and the
+TLS files are read again at every connection. A `SIGHUP` makes the output connect again: at once when it is
+suspended, at its next attempt when it is in `backoff`, and after the batch it is waiting for when it is idle.
+When a new document changes the broker or the topic, the batch not yet confirmed goes to the new one.
+
+**Client id.** A broker keeps one connection per client id, so two clients with the same id disconnect each
+other over and over. The default id is unique as long as every agent has its own `agent_id`, and it is never the
+default id of an `mqtt` input. Two `mqtt` inputs or `laraplate-mqtt` outputs of one document with the same
+broker and the same client id are refused; see "What this build refuses" for what `config validate` can check.
+Between two agents nothing can be checked in advance. When the broker says that another client took over the
+session, the agent logs an `ERROR` that names the client id.
+
+**What happens to a batch.** The agent confirms a batch only when the broker answers that it took it for
+somebody. After any other answer the data stays in the agent's buffer, except for a single record that is too
+large. The number in brackets is the MQTT reason code, which `last_error` shows.
+
+When connecting:
+
+| What happens | Effect |
+|---|---|
+| the broker accepts | the next batch is sealed and sent |
+| wrong user name or password (`0x86`), client not authorized (`0x87`), client banned (`0x8A`), another authentication method wanted (`0x8C`) | `suspended_auth` |
+| the password does not resolve, or a TLS file cannot be read | `suspended_auth`; the broker is not contacted |
+| the broker does not know MQTT 5 (`0x84`, or a refusal with a code below `0x80`), or closes the connection before it answers | `backoff`; `last_error` says that the broker may not support MQTT 5. With a client certificate configured, a connection closed this way can also mean that the broker refused the certificate, and `last_error` says so. |
+| the certificate of the broker cannot be verified | `backoff` |
+| the broker does not accept QoS 1 | `backoff`, with an error log: without QoS 1 the broker confirms nothing |
+| the largest packet the broker accepts leaves less than 4 KiB for a message | `backoff`, with an error log |
+| any other refusal, a network error, no answer within 30 seconds | `backoff` |
+
+When sending a batch:
+
+| What the broker answers | Effect |
+|---|---|
+| taken (`0x00`) | confirmed; the next batch is sealed |
+| nobody is subscribed to the topic (`0x10`) | `backoff`: the broker threw the message away, so the agent keeps the data and tries again. The bridge has never connected, its session on the broker has expired, or `topic` is not the topic of the source. |
+| not authorized (`0x87`) | `suspended_auth`; the usual cause is the broker's access list (ACL), which does not let this user write to the topic |
+| too large (`0x95`), or the batch was sealed before the limit became smaller | split in two; the first half keeps the `source_seq`. One record that is still too large is dropped: a sample with a `rejected_invalid` marker, a device `birth` or `death` with an error log only. |
+| quota exceeded (`0x97`) | `backoff` |
+| topic not accepted (`0x90`), payload format not accepted (`0x99`), any other code | `backoff`, with an error log: data is never dropped for a misconfiguration |
+| no answer within 30 seconds, or the connection is lost | `backoff` |
+
+A broker can also answer by closing the connection with a reason. `0x87` and `0x95` then have the effect in the
+table, and every other reason is `backoff`.
+
+- `suspended_auth`: nothing is sent and records keep buffering; retried every 5 minutes, at once on `SIGHUP`.
+- `backoff`: from 1 second to 5 minutes with jitter. The same batch is sent again, identical. If the broker had
+  already taken it and only its answer was lost, Laraplate recognises the `message_id` and stores it once.
+- The state goes back to `sending` when the next batch is confirmed.
+
+**The size limit of the broker.** A broker may announce the largest packet it accepts when the agent connects.
+The agent then makes its batches fit: the limit is the smaller of `batch.max_body` and the announced size less 10
+bytes and the length of the topic in bytes. A `WARN` gives the limit at each connection where it is below
+`batch.max_body`. A sample that alone is larger than the limit is dropped with a `rejected_invalid` marker.
+
+A device `birth` or `death` that alone is larger than the limit is dropped too, but no loss marker can report it:
+markers count samples only. The agent leaves an `ERROR` in its log, with the kind, the device, the size and the
+limit, and `last_error` reports the drop. Laraplate is not told. A `birth` lists every signal of its device and
+cannot be split, so the broker's limit must be larger than the largest `birth`: count about 70 bytes per signal,
+more when the names are long. A device with 70 signals needs more than 5 KB.
+
+With a low limit on a small gateway, lower `batch.max_samples` too: it saves CPU while a backlog drains.
+
+**Limits to know before you use it.**
+
+- **After the broker's confirmation the data is in the broker's hands.** While the bridge is down the broker
+  keeps the messages for it, up to its own limits, then drops them and tells nobody. Mosquitto's
+  `max_queued_messages` is 1000 per client by default. At one batch every 2 seconds that is about 33 minutes,
+  and all the agents behind the same bridge share it: with ten such agents, about 3 minutes. Size
+  `max_queued_messages`, `max_queued_bytes` and `persistent_client_expiration` on the broker for the longest
+  stop of the bridge you want to survive.
+- **The topic is the identity.** Laraplate knows the source by the topic alone. Only the broker's access list
+  stops one agent from writing as another. Give each agent its own user, with write access to its own topic only.
+- **The agent does not learn what Laraplate thinks of a message.** A message the bridge refuses becomes a
+  `message_failed` incident in Laraplate. The agent sees nothing and leaves no loss marker.
+- **One source per output.** Each output numbers its batches on its own. An agent with an HTTP and an MQTT output
+  needs two sources in Laraplate, and the same signals sent through both are stored twice.
+- **A broker that has a size limit, does not announce it and only closes the connection** keeps the output in
+  `backoff`. Lower `batch.max_body` below that limit: the batch already waiting is then split too.
+- **A broker that answers "too large" (`0x95`) without announcing its limit** makes every larger batch split, and
+  a single record still refused is dropped, a device `birth` with an error log only. Mosquitto 2.0 does this
+  with `message_size_limit`: set `batch.max_body` below that limit. Better, use Mosquitto's `max_packet_size`
+  instead: the broker announces it, so the agent fits its batches to it. It applies to every client of the broker.
+- **A limit lowered while a batch is waiting.** When the loss markers of that batch alone are larger than the
+  new limit, splitting cannot make it fit, and its first record is dropped (a sample with a marker). The next
+  batches fit the new limit.
+- **A broker may answer "taken" even when nobody is subscribed.** MQTT allows it. The agent then cannot know that
+  the data was thrown away.
+- **No clock check.** MQTT carries no server time, so `/status` has no `clock_offset_seconds` for this output, and
+  the metric is absent. Over MQTT Laraplate reports a clock that is ahead but never one that is behind: keep NTP
+  running on the gateway.
+
 ## Secret fields
 
 Secrets are only `secret://env/NAME`, `secret://file/PATH` or `secret://keystore/NAME` references (how
 they resolve: [USAGE.md](USAGE.md#secret-references)); a plain value is refused. The secret fields are:
 
 - `outputs[].token`;
-- inside an input's `connection`, a processor's `config` and a plugin output's `config`, at any depth,
+- inside an input's `connection`, a processor's `config` and an output's `config`, at any depth,
   every key equal to or ending with `password`, `token`, `secret` or `api_key`, in any letter case
   (`password`, `db_password`, `Token`, `API_KEY`).
 
@@ -1691,7 +1834,7 @@ never buffers.
 |---|---|
 | `ACCEPTED`, `DUPLICATE` | confirmed; the next batch is sealed |
 | `RETRY_AFTER` | `backoff` from 1 second to 5 minutes with jitter, at least the wait the plugin asked for (capped at 5 minutes) |
-| `SPLIT` | split in two; the first half keeps the refused `source_seq`. One record is dropped with a `rejected_invalid` marker. |
+| `SPLIT` | split in two; the first half keeps the refused `source_seq`. One record is dropped: a sample with a `rejected_invalid` marker, a device `birth` or `death` with an error log only. |
 | `REJECT_INVALID` | dropped with a `rejected_invalid` loss marker; the plugin's reason is logged |
 | `SUSPEND_AUTH` | `suspended_auth`: records keep buffering; retried every 5 minutes, at once on `SIGHUP` |
 | no answer within 30 seconds, plugin down or restarting | `backoff` as for `RETRY_AFTER`; the batch stays in the buffer and is resent identical, under the same `message_id`, once the plugin is back |
@@ -1773,19 +1916,24 @@ Outcomes, as reported to Laraplate:
 | Part | Comes with |
 |---|---|
 | drivers other than `simulated`, `modbus`, `opcua`, `mqtt`, `file`, `serial` and `plugin:<id>` | none planned: the catalogue of built-in drivers is complete |
-| output types other than `laraplate-http` and `plugin:<id>` | the MQTT output plan (`laraplate-mqtt`) |
 | `derived` signals and their `transforms` | the CEL expressions plan (design section 7.3) |
 | `secret://keystore/...` references, `outputs[].config` and `processors[].config` included | a later plan with the OS keystore |
 
-Besides, `config validate` and every apply refuse these `mqtt` connections, each with its own message:
+Besides, `config validate` and every apply refuse these MQTT connections, each with its own message:
 
 - two `mqtt` inputs with the same broker (scheme, host and port after the default port is filled in) and the
   same effective client id (`config validate` compares the explicit ids only, the apply the default ones too,
   with the agent id): `inputs.<j>.connection.client_id: input "<b>" has the same broker and client id as
-  input "<a>" (inputs.<i>); every mqtt input needs its own client id on a broker` (see "Client id uniqueness");
+  input "<a>" (inputs.<i>); every mqtt input needs its own client id on a broker` (see "Client id uniqueness"). The same check covers the
+  `laraplate-mqtt` outputs, against the inputs and against each other: `outputs.<j>.config.client_id: output
+  "<b>" has the same broker and client id as input "<a>" (inputs.<i>); every mqtt input and output needs its own
+  client id on a broker`;
 - a JSON `null` for `persistent_session` or for a string field such as the `tls` paths:
   `connection.persistent_session: must be true or false`, `connection.tls.ca_file: must be a string`;
 - a broker URL with a colon and no port, `mqtt://b:`: `connection.broker: empty port`.
+
+For a `laraplate-mqtt` output the last two name the path in the output, such as `outputs.0.config.broker: empty
+port`.
 
 ## Buffer
 
@@ -1799,17 +1947,21 @@ cut and sending resumes from the confirmed position. A fully confirmed segment i
 process values. A signal belongs to one class, so its samples keep their order. Each batch carries the
 `critical` records first.
 
-**Sending.** The output seals a batch (one `laraplate-machine/1` envelope with a UUIDv7 `message_id`
-and the next `source_seq`), writes it to `inflight`, and sends it until the backend settles it. After a
-temporary error or a restart the identical batch is sent again, so the backend answers `200 duplicate`
-instead of storing it twice. A single record whose envelope alone exceeds `batch.max_body` can never be
-sent: it is dropped with a `rejected_invalid` marker.
+**Sending.** The output seals a batch (one `laraplate-machine/1` envelope with a UUIDv7 `message_id` and the
+next `source_seq`), writes it to `inflight`, and sends it until the backend settles it. After a temporary error
+or a restart the identical batch is sent again, so the backend recognises it (over HTTP it answers
+`200 duplicate`) instead of storing it twice. A single record whose envelope alone exceeds `batch.max_body` can never
+be sent: a sample is dropped with a `rejected_invalid` marker, a device `birth` or `death` with an error log
+only.
+
+These are the answers of `laraplate-http`. Those of a broker are under [MQTT output](#mqtt-output), those of a
+plugin under [Plugin outputs](#plugin-outputs).
 
 | Answer | Effect |
 |---|---|
 | `202`, `200` duplicate (any `2xx`) | confirmed; the next batch is sealed |
 | `401`, `403` | `suspended_auth`: nothing is sent, records keep buffering; retried every 5 minutes, at once on `SIGHUP` |
-| `413` | split in two; the first half keeps the refused `source_seq`. One record that is still too large is dropped with a `rejected_invalid` marker. |
+| `413` | split in two; the first half keeps the refused `source_seq`. One record that is still too large is dropped: a sample with a `rejected_invalid` marker, a device `birth` or `death` with an error log only. |
 | `422` | dropped with a `rejected_invalid` marker |
 | `429`, `5xx`, network error | `backoff` from 1 second to 5 minutes with jitter, at least `Retry-After` (capped at 5 minutes) |
 | `3xx`, other `4xx` | `backoff` as above, with an error log: data is never dropped for a misconfiguration |
@@ -1830,8 +1982,9 @@ The records of the batch in flight are never counted as lost: the batch carries 
 **Loss markers.** Every dropped sample leaves a loss marker `{priority, from_ts, to_ts, samples, reason}`,
 with `reason` `buffer_full` or `rejected_invalid`, kept in the output's `losses` file. Markers and
 `laraplate_edge_dropped_samples_total` count samples only: a device `birth` or `death` is not a sample, so
-a drop of events alone leaves no marker (the protocol wants `samples` of at least 1), and a lost `death` is
-logged at `WARN` with its device. Markers travel in the
+a drop of events alone leaves no marker (the protocol wants `samples` of at least 1). A `death` lost in a full
+buffer is logged at `WARN` with its device; a `birth` or `death` dropped by the output, because it is too large or
+its batch was refused, is logged at `ERROR` with its kind and device. Markers travel in the
 next batch that has records, in its `losses`, and are gone once that batch is confirmed; the backend
 records each one as a `data_dropped` incident, so a gap is always visible. A `413` split keeps them in
 the first half. A crash between sealing a batch and acknowledging its markers may report them twice:
@@ -1850,8 +2003,10 @@ is exact, but its `ts` range can span records that are still in the buffer.
   late values are taken as its answer and nothing detects it. Keep `timeout` above the slowest unit's
   answer time for its largest block (about 290 ms for 125 registers at 9600 baud, plus the device's
   turnaround; "Choosing `timeout`" under the `modbus` driver).
-- No custom CA bundle: HTTPS trusts the system roots only, so a network that inspects TLS cannot be
-  used yet.
+- No custom CA bundle for HTTPS: it trusts the system roots only, so a network that inspects TLS cannot be
+  used yet. The MQTT connections take their own `tls.ca_file`.
+- The `laraplate-mqtt` output has limits of its own: see "Limits to know before you use it" under
+  [MQTT output](#mqtt-output).
 - A component left `failed` by a rollback is not retried until a new document is applied.
 - The records held in memory for a `failed` output are discarded at shutdown, with a warning giving
   their count and `ts` range per priority.

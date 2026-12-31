@@ -364,8 +364,8 @@ type outputDoc struct {
 	ID    string `json:"id"`
 	Type  string `json:"type"`
 	State string `json:"state"`
-	// ClockOffsetSeconds is absent for an output of type plugin:<id>,
-	// which has no clock offset.
+	// ClockOffsetSeconds is present only for an output of type
+	// laraplate-http that has not failed: no other has a clock offset.
 	ClockOffsetSeconds *float64          `json:"clock_offset_seconds,omitempty"`
 	Buffer             bufferDoc         `json:"buffer"`
 	Dropped            map[string]uint64 `json:"dropped"`

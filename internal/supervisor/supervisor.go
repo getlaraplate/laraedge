@@ -25,6 +25,7 @@ import (
 	"github.com/getlaraplate/laraedge/internal/envelope"
 	"github.com/getlaraplate/laraedge/internal/input"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn"
 	"github.com/getlaraplate/laraedge/internal/output"
 	"github.com/getlaraplate/laraedge/internal/pipeline"
 	"github.com/getlaraplate/laraedge/internal/plugin"
@@ -77,9 +78,12 @@ type Config struct {
 	// driver plugin:<id>, are built by the plugin of that id the applied
 	// document declares (decision H4), not from this registry.
 	Drivers map[string]input.Factory
-	// Resolver resolves the output tokens and the secrets of the plugin
-	// inputs.
+	// Resolver resolves the output tokens, the passwords of the MQTT outputs
+	// and the secrets of the plugin inputs.
 	Resolver output.SecretResolver
+	// AgentID is the bootstrap's agent_id, part of the default client id of
+	// a laraplate-mqtt output.
+	AgentID string
 	// ConfigDir is the directory of the configuration file, against which
 	// relative plugin paths resolve; "" for a provider without a file.
 	ConfigDir string
@@ -97,8 +101,8 @@ type Config struct {
 	// Logger receives the logs; nil means slog.Default().
 	Logger *slog.Logger
 	// Check, when set, returns more reasons to refuse a document, checked
-	// before anything is built: the cross-input rules of the drivers (the
-	// client ids of the mqtt inputs).
+	// before anything is built: the rules across components (the client ids
+	// of the mqtt inputs and outputs).
 	Check func(config.Document) []string
 	// StartTimeout bounds the start of an input; zero means
 	// DefaultStartTimeout.
@@ -116,6 +120,7 @@ type Supervisor struct {
 	store      *config.Store
 	drivers    map[string]input.Factory
 	resolver   output.SecretResolver
+	agentID    string
 	configDir  string
 	provider   string
 	pluginsDir string
@@ -312,8 +317,8 @@ func (i *inputInstance) retire() {
 	}
 }
 
-// runningOutput is a started output: an HTTP output, or a plugin output
-// whose output.Loop sends through sender (ruling R3).
+// runningOutput is a started output: an HTTP output, an MQTT output, or a
+// plugin output whose output.Loop sends through sender (ruling R3).
 type runningOutput struct {
 	cfg    config.Output
 	dir    string
@@ -325,7 +330,7 @@ type runningOutput struct {
 }
 
 // outputLoop is what the supervisor uses of a running output's delivery:
-// *output.HTTP and *output.Loop.
+// *output.HTTP, *output.MQTT and *output.Loop.
 type outputLoop interface {
 	Run(ctx context.Context) error
 	State() output.State
@@ -362,6 +367,7 @@ func New(cfg Config) (*Supervisor, error) {
 		store:      cfg.Store,
 		drivers:    cfg.Drivers,
 		resolver:   cfg.Resolver,
+		agentID:    cfg.AgentID,
 		configDir:  cfg.ConfigDir,
 		provider:   cfg.Provider,
 		pluginsDir: cfg.PluginsDir,
@@ -1009,17 +1015,21 @@ func (s *Supervisor) startOutput(ctx context.Context, cfg config.Output) error {
 	s.step("batcher " + cfg.ID)
 
 	id := cfg.ID
+	birth := func() { s.router.BirthTo(id) }
 	var out outputLoop
-	if sender != nil {
+	switch {
+	case sender != nil:
 		out = output.NewLoop(output.LoopConfig{
 			ID:          id,
 			Sender:      sender,
 			Batcher:     batcher,
 			Clock:       s.clk,
 			Logger:      s.log,
-			OnReconnect: func() { s.router.BirthTo(id) },
+			OnReconnect: birth,
 		})
-	} else {
+	case cfg.Type == config.OutputLaraplateMQTT:
+		out, err = s.newMQTTOutput(cfg, batcher, birth)
+	default:
 		out, err = output.NewHTTP(output.HTTPConfig{
 			ID:          id,
 			URL:         cfg.URL,
@@ -1028,14 +1038,15 @@ func (s *Supervisor) startOutput(ctx context.Context, cfg config.Output) error {
 			Batcher:     batcher,
 			Clock:       s.clk,
 			Logger:      s.log,
-			OnReconnect: func() { s.router.BirthTo(id) },
+			OnReconnect: birth,
 			Client:      s.client,
 		})
-		if err != nil {
-			_ = buf.Close()
+	}
+	if err != nil {
+		// A plugin output, the only one with a sender, never gets here.
+		_ = buf.Close()
 
-			return err
-		}
+		return err
 	}
 
 	runCtx, cancel := context.WithCancel(s.ctx)
@@ -1054,6 +1065,27 @@ func (s *Supervisor) startOutput(ctx context.Context, cfg config.Output) error {
 	s.mu.Unlock()
 
 	return nil
+}
+
+// newMQTTOutput builds the laraplate-mqtt output of cfg, which connects to
+// its broker only once it runs: an unreachable broker never fails a start.
+func (s *Supervisor) newMQTTOutput(cfg config.Output, batcher *output.Batcher, onReconnect func()) (*output.MQTT, error) {
+	// config.Parse checked the settings: the error names a path, never a value.
+	settings, err := mqttconn.ParseOutput(cfg.Config, "config.")
+	if err != nil {
+		return nil, err
+	}
+
+	return output.NewMQTT(output.MQTTConfig{
+		ID:          cfg.ID,
+		ClientID:    settings.EffectiveClientID(s.agentID, cfg.ID),
+		Settings:    settings,
+		Resolver:    s.resolver,
+		Batcher:     batcher,
+		Clock:       s.clk,
+		Logger:      s.log,
+		OnReconnect: onReconnect,
+	})
 }
 
 // stopOutput stops routing to the output, or holds its records when it
@@ -1382,10 +1414,11 @@ func (s *Supervisor) Close() error {
 	return errors.Join(errs...)
 }
 
-// ReloadCredentials makes every running output resolve its token, or the
-// secrets of its plugin config, again before its next attempt and ends a
-// suspension at once (SIGHUP); a plugin output goes through its Loop
-// (ruling R3).
+// ReloadCredentials makes every running output resolve its token, its MQTT
+// password and TLS files, or the secrets of its plugin config, again before its
+// next attempt and ends a suspension at once (SIGHUP); a plugin output goes
+// through its Loop (ruling R3). An MQTT output applies them when it next
+// connects (output.MQTT.ReloadCredentials).
 func (s *Supervisor) ReloadCredentials() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

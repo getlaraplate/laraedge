@@ -95,7 +95,7 @@ func startLoopWith(t *testing.T, maxSamples int, sender output.Sender, snd *fake
 		Sender:      sender,
 		Batcher:     f.h.bt,
 		Clock:       f.h.clk,
-		Logger:      slog.New(slog.DiscardHandler),
+		Logger:      slog.New(slog.NewTextHandler(f.h.logs, nil)),
 		OnReconnect: func() { f.reconnects.Add(1) },
 		Rand:        func() float64 { return 1 },
 	})
@@ -291,6 +291,27 @@ func TestLoopDropsWithARejectedInvalidMarker(t *testing.T) {
 				t.Errorf("the drop waited: %d timers", f.h.clk.PendingTimers())
 			}
 		})
+	}
+}
+
+// TestLoopDropsAOneRecordDeviceEvent: a device event refused as too large
+// leaves no loss marker, and neither the log nor the last error promises one.
+func TestLoopDropsAOneRecordDeviceEvent(t *testing.T) {
+	f := startLoop(t, 1, newFakeSender(output.Outcome{Kind: output.Split, Reason: "too large"}), death("press-07"), bulk(0))
+
+	f.snd.next(t)
+	next := f.snd.next(t)
+	f.waitDelivered()
+
+	if len(next.records) != 1 || next.records[0].Sample == nil || len(next.losses) != 0 {
+		t.Errorf("next batch: %d records, losses %+v; want the sample and no marker", len(next.records), next.losses)
+	}
+	assertOneError(t, f.h.logs, "kind=death", "device=press-07", "size=", "limit=")
+	if msg, _ := f.loop.LastError(); msg != "too large: one device event dropped, without a loss marker" {
+		t.Errorf("LastError() = %q", msg)
+	}
+	if got := f.h.logs.lines(model.LossRejectedInvalid); len(got) != 0 {
+		t.Errorf("the log promises a marker: %v", got)
 	}
 }
 

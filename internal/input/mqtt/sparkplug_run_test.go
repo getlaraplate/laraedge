@@ -11,8 +11,8 @@ import (
 	"github.com/getlaraplate/laraedge/internal/clock"
 	"github.com/getlaraplate/laraedge/internal/config"
 	edgeinput "github.com/getlaraplate/laraedge/internal/input"
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 // startSparkplug starts the Sparkplug input of the test devices on b with

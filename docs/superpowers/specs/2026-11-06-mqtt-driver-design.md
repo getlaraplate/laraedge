@@ -30,7 +30,7 @@ integration tests and one end-to-end test per payload format with the real binar
 | # | Topic | Decision |
 |---|---|---|
 | M1 | Scope and delivery | One spec, two plans in order: `mqtt` with JSON and plain payloads, then Sparkplug B on the same base. |
-| M2 | Client library | `github.com/eclipse/paho.mqtt.golang` v1.5.1, MQTT 3.1.1, dual-licensed `EPL-2.0 or BSD-3-Clause` (its `NOTICE.md`); the agent takes it under BSD-3-Clause, which meets the parent's permissive-only rule (section 3). It brings `gorilla/websocket`, `golang.org/x/net`, `golang.org/x/sync`. MQTT 3.1.1 works with every broker, those built into gateways and PLCs included, and Sparkplug B 3.0 runs on it. The same client will serve the `laraplate-mqtt` output. Licence read from the module files on 2026-11-06; adoption approved by the user in plan 1. |
+| M2 | Client library | `github.com/eclipse/paho.mqtt.golang` v1.5.1, MQTT 3.1.1, dual-licensed `EPL-2.0 or BSD-3-Clause` (its `NOTICE.md`); the agent takes it under BSD-3-Clause, which meets the parent's permissive-only rule (section 3). It brings `gorilla/websocket`, `golang.org/x/net`, `golang.org/x/sync`. MQTT 3.1.1 works with every broker, those built into gateways and PLCs included, and Sparkplug B 3.0 runs on it. The same client will serve the `laraplate-mqtt` output. *(Superseded 2026-12-30: that output uses another library, `github.com/eclipse/paho.golang` with MQTT 5; see `2026-12-30-mqtt-output-design.md`, section 3. The `mqtt` input keeps this one.)* Licence read from the module files on 2026-11-06; adoption approved by the user in plan 1. |
 | M3 | Test broker | `github.com/mochi-mqtt/server/v2` v2.7.9 (MIT), in process, test-only (parent: test tools are not distributed, so the licence rule does not apply to them). |
 | M4 | Payloads | `json` (values read through dot paths) and plain (the whole payload is the value, as text); Sparkplug B in plan 2. |
 | M5 | Death | The broker connection missing beyond `death_tolerance`, plus an optional availability topic per device. Silence alone never kills a device: MQTT devices often publish on change only. |
@@ -290,6 +290,6 @@ Each plan closes with its documentation in `docs/CONFIGURATION.md` and `docs/USA
 
 ## 9. Out of scope
 
-The `laraplate-mqtt` output (it will reuse the client); MQTT 5 and websockets; the Sparkplug primary host role and
+The `laraplate-mqtt` output (designed later in `2026-12-30-mqtt-output-design.md`, with another client library); MQTT 5 and websockets; the Sparkplug primary host role and
 STATE messages; wildcards in point addresses; writing to devices, beyond the optional rebirth; the `serial` and
 `file` drivers.

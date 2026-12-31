@@ -9,6 +9,7 @@ import (
 
 	"github.com/getlaraplate/laraedge/internal/docrules"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn"
 	"github.com/getlaraplate/laraedge/internal/secrets"
 )
 
@@ -90,7 +91,14 @@ func (b *builder) output(p path, v any) (Output, error) {
 		Config: w.Config,
 		Raw:    raw,
 	}
+	before := len(b.msgs)
 	b.checkConfigSecrets(p.key("config"), object(v)["config"])
+	// One message for a config: a refused secret is already reported.
+	if _, ok := object(v)["config"]; ok && out.Type == OutputLaraplateMQTT && len(b.msgs) == before {
+		if _, err := mqttconn.ParseOutput(out.Config, p.key("config").String()+"."); err != nil {
+			b.msgs = append(b.msgs, err.Error())
+		}
+	}
 	if out.Batch.MaxBody > MaxBody {
 		b.add(p.key("batch").key("max_body"), "must not exceed "+defaultMaxBodyText+" (the backend default of mes.machine.max_body_kb)")
 	}

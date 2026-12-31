@@ -15,6 +15,7 @@ coverage.*
 /examples/modbus/data/
 /examples/opcua/data/
 /examples/mqtt/data/
+/examples/mqtt-output/data/
 /examples/simulated-counter/data/
 /examples/simulated-counter/plugins/
 /examples/plugin-line/data/

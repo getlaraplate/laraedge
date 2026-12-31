@@ -17,17 +17,17 @@ measurement files, and delivers their samples to Laraplate over the `laraplate-m
 The agent core is built: the `simulated`, `modbus` (TCP, RTU, RTU over TCP) and `opcua` (subscribe or poll, signed and
 encrypted sessions with explicitly trusted server certificates), `mqtt` (JSON and plain payloads over MQTT 3.1.1, TCP or
 TLS), `file` (CSV and Q-DAS measurement reports) and `serial` (gauges, multiplexers and barcode readers on a serial port) input drivers, the
-`laraplate-http` output, a durable disk buffer per output with loss markers, versioned configuration from a local file or from Laraplate, a
+`laraplate-http` and `laraplate-mqtt` (MQTT 5 broker) outputs, a durable disk buffer per output with loss markers, versioned configuration from a local file or from Laraplate, a
 local status endpoint with Prometheus metrics, JSON logs and the systemd watchdog. The level-1
-transforms of points are built too, with `probe` and `config test` to try them offline. The other real
-drivers, derived signals, the MQTT output and packages come with later plans. The design lives in the
+transforms of points are built too, with `probe` and `config test` to try them offline. Derived
+signals and packages come with later plans. The design lives in the
 Laraplate stack: `docs/superpowers/specs/2026-10-12-laraplate-edge-agent-design.md`.
 
 Input drivers, processors and outputs can also run as external **plugins**, separate processes built on the
 plugin SDK (`laraedge-sdk`): the agent pins each one by the SHA-256 of its binary and manifest, supervises and
 restarts it, and reports it in `/status` and the metrics. A processor derives signals on devices of its own
 from copies of the machine data, which it can never change, drop or delay; a plugin output gets the same disk
-buffer and delivery guarantees as the HTTP output. See [Plugins in the configuration](docs/CONFIGURATION.md#plugins),
+buffer and delivery guarantees as the built-in outputs. See [Plugins in the configuration](docs/CONFIGURATION.md#plugins),
 [Running plugins](docs/USAGE.md#running-plugins) and the demos in `examples/simulated-counter` (an input) and
 `examples/plugin-line` (an input, a processor and an output).
 

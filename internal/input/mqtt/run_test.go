@@ -12,8 +12,8 @@ import (
 	"github.com/getlaraplate/laraedge/internal/config"
 	edgeinput "github.com/getlaraplate/laraedge/internal/input"
 	"github.com/getlaraplate/laraedge/internal/input/driverkit"
-	"github.com/getlaraplate/laraedge/internal/input/mqtt/mqtttest"
 	"github.com/getlaraplate/laraedge/internal/model"
+	"github.com/getlaraplate/laraedge/internal/mqttconn/mqtttest"
 )
 
 func TestInputEmitsSamplesWithTheDecoderTimestamps(t *testing.T) {

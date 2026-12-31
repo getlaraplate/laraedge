@@ -3,13 +3,13 @@ package mqtt
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
-	"os"
 	"slices"
 
 	paho "github.com/eclipse/paho.mqtt.golang"
 	"github.com/eclipse/paho.mqtt.golang/packets"
+
+	"github.com/getlaraplate/laraedge/internal/mqttconn"
 )
 
 // client is what the driver needs of an MQTT client: connect, subscribe,
@@ -177,38 +177,17 @@ func brokerAddress(conn Connection) (string, error) {
 	}
 }
 
-// tlsConfig is the TLS configuration of settings: the system pool unless a CA
-// file is set, the client certificate when both files are set, the server
-// name when set, TLS 1.2 at least.
+// tlsConfig is mqttconn.TLSConfig with the errors of the input's connection.
 func tlsConfig(settings *TLS) (*tls.Config, error) {
-	conf := &tls.Config{MinVersion: tls.VersionTLS12}
-	if settings == nil {
-		return conf, nil
+	conf, err := mqttconn.TLSConfig(settings)
+	switch {
+	case errors.Is(err, mqttconn.ErrCAFile):
+		return nil, errCAFile
+	case errors.Is(err, mqttconn.ErrClientCertificate):
+		return nil, errClientCertificate
 	}
 
-	if settings.CAFile != "" {
-		pemBytes, err := os.ReadFile(settings.CAFile)
-		if err != nil {
-			return nil, errCAFile
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, errCAFile
-		}
-		conf.RootCAs = pool
-	}
-
-	if settings.CertFile != "" && settings.KeyFile != "" {
-		pair, err := tls.LoadX509KeyPair(settings.CertFile, settings.KeyFile)
-		if err != nil {
-			return nil, errClientCertificate
-		}
-		conf.Certificates = []tls.Certificate{pair}
-	}
-
-	conf.ServerName = settings.ServerName
-
-	return conf, nil
+	return conf, err
 }
 
 // Connect implements client.
@@ -248,12 +227,7 @@ func connectError(token paho.Token) error {
 		}
 	}
 
-	err := token.Error()
-	var verification *tls.CertificateVerificationError
-	var unknownAuthority x509.UnknownAuthorityError
-	var hostname x509.HostnameError
-	var invalid x509.CertificateInvalidError
-	if errors.As(err, &verification) || errors.As(err, &unknownAuthority) || errors.As(err, &hostname) || errors.As(err, &invalid) {
+	if mqttconn.IsVerificationError(token.Error()) {
 		return errTLSVerify
 	}
 
